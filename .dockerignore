@@ -1,0 +1,8 @@
+server/out/
+data/
+*.class
+*.log
+*.zip
+.git/
+.DS_Store
+Thumbs.db

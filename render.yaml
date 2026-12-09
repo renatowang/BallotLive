@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: ballotlive
+    runtime: docker
+    plan: starter
+    healthCheckPath: /api/health
+    envVars:
+      - key: PORT
+        value: "8080"
+      - key: DATA_DIR
+        value: /app/data
+      - key: COOKIE_SECURE
+        value: "true"
+    disk:
+      name: ballotlive-data
+      mountPath: /app/data
+      sizeGB: 1
