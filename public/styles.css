@@ -629,6 +629,11 @@ body {
   color: var(--warning);
 }
 
+.badge-secret {
+  background: var(--purple-soft);
+  color: var(--purple);
+}
+
 .poll-card-title {
   margin: 0;
   font-size: 1.08rem;
@@ -829,6 +834,17 @@ body {
 .info-banner.is-closed {
   background: var(--surface-subtle);
   color: var(--text-muted);
+}
+
+.info-banner.is-secret {
+  background: var(--purple-soft);
+  color: var(--purple);
+}
+
+.info-banner-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .ballot-fieldset {

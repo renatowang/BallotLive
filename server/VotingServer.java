@@ -22,6 +22,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
@@ -107,13 +109,20 @@ public class VotingServer {
         String description;
         boolean multipleChoice;
         boolean allowMultipleVotes;
+        boolean secretBallot;
         boolean closed;
         long createdAt;
         String createdBy;     // userId do criador
         String createdByName; // nome exibido do criador
         List<Option> options = new ArrayList<>();
-        // userId -> lista de optionIds
+        // userId -> lista de optionIds (usado apenas quando secretBallot == false)
         Map<String, List<String>> voterChoices = new LinkedHashMap<>();
+        // Conjunto ordenado de userIds que já participaram em votação secreta (sem vínculo com as opções escolhidas)
+        Set<String> secretVoters = new TreeSet<>();
+
+        int getVoterCount() {
+            return secretBallot ? secretVoters.size() : voterChoices.size();
+        }
     }
 
     public VotingServer(Path baseDir) {
@@ -1017,7 +1026,7 @@ public class VotingServer {
             int pVotes = 0;
             for (Option o : p.options) pVotes += o.votes;
             totalVotes += pVotes;
-            totalVoters += p.voterChoices.size();
+            totalVoters += p.getVoterCount();
             if (pVotes > maxPollVotes) {
                 maxPollVotes = pVotes;
                 mostVoted = p;
@@ -1066,9 +1075,10 @@ public class VotingServer {
         int runnerUpVotes = sorted.size() > 1 ? sorted.get(1).votes : 0;
         int leadMarginVotes = maxVotes > 0 ? Math.max(0, maxVotes - runnerUpVotes) : 0;
         double leadMarginPct = totalVotes > 0 ? ((double) leadMarginVotes * 100.0) / totalVotes : 0.0;
-        double avgVotesPerVoter = poll.voterChoices.isEmpty() ? 0.0 : ((double) totalVotes) / poll.voterChoices.size();
+        int voterCount = poll.getVoterCount();
+        double avgVotesPerVoter = voterCount == 0 ? 0.0 : ((double) totalVotes) / voterCount;
 
-        boolean includeAudit = canManagePoll(currentUser, poll);
+        boolean includeAudit = !poll.secretBallot && canManagePoll(currentUser, poll);
         Map<String, String> optNames = new LinkedHashMap<>();
         for (Option o : poll.options) optNames.put(o.id, o.text);
 
@@ -1080,10 +1090,11 @@ public class VotingServer {
         sb.append("\"closed\":").append(poll.closed).append(',');
         sb.append("\"multipleChoice\":").append(poll.multipleChoice).append(',');
         sb.append("\"allowMultipleVotes\":").append(poll.allowMultipleVotes).append(',');
+        sb.append("\"secretBallot\":").append(poll.secretBallot).append(',');
         sb.append("\"createdAt\":").append(poll.createdAt).append(',');
         sb.append("\"createdByName\":").append(Json.quote(poll.createdByName == null ? "Administrador" : poll.createdByName)).append(',');
         sb.append("\"totalVotes\":").append(totalVotes).append(',');
-        sb.append("\"voterCount\":").append(poll.voterChoices.size()).append(',');
+        sb.append("\"voterCount\":").append(voterCount).append(',');
         sb.append("\"avgVotesPerVoter\":").append(String.format(Locale.US, "%.2f", avgVotesPerVoter)).append(',');
         sb.append("\"isTie\":").append(isTie).append(',');
         sb.append("\"leadMarginVotes\":").append(leadMarginVotes).append(',');
@@ -1162,6 +1173,7 @@ public class VotingServer {
         String description = getString(data, "description", "").trim();
         boolean multipleChoice = getBoolean(data, "multipleChoice", false);
         boolean allowMultipleVotes = getBoolean(data, "allowMultipleVotes", false);
+        boolean secretBallot = getBoolean(data, "secretBallot", false);
 
         if (title.isEmpty() || title.length() > 160) {
             sendError(ex, 400, "A pergunta da enquete deve ter entre 1 e 160 caracteres");
@@ -1200,6 +1212,7 @@ public class VotingServer {
         poll.description = description.length() > 400 ? description.substring(0, 400) : description;
         poll.multipleChoice = multipleChoice;
         poll.allowMultipleVotes = allowMultipleVotes;
+        poll.secretBallot = secretBallot;
         poll.closed = false;
         poll.createdAt = Instant.now().toEpochMilli();
         poll.createdBy = currentUser.id;
@@ -1281,7 +1294,10 @@ public class VotingServer {
         }
 
         String voterKey = currentUser.id;
-        if (!poll.allowMultipleVotes && poll.voterChoices.containsKey(voterKey)) {
+        boolean alreadyVoted = poll.secretBallot
+                ? poll.secretVoters.contains(voterKey)
+                : poll.voterChoices.containsKey(voterKey);
+        if (!poll.allowMultipleVotes && alreadyVoted) {
             sendError(ex, 409, "Voc\u00ea j\u00e1 votou nesta enquete");
             return;
         }
@@ -1289,7 +1305,12 @@ public class VotingServer {
         for (String id : selectedIds) {
             optionMap.get(id).votes++;
         }
-        poll.voterChoices.put(voterKey, selectedIds);
+        if (poll.secretBallot) {
+            // Registra apenas participação para evitar voto duplicado, sem associar o votante às opções escolhidas
+            poll.secretVoters.add(voterKey);
+        } else {
+            poll.voterChoices.put(voterKey, selectedIds);
+        }
         savePolls();
 
         broadcastEvent("poll_updated", pollToJson(poll, null));
@@ -1332,6 +1353,7 @@ public class VotingServer {
                 opt.votes = 0;
             }
             poll.voterChoices.clear();
+            poll.secretVoters.clear();
         } else if (data.containsKey("closed")) {
             poll.closed = getBoolean(data, "closed", poll.closed);
         } else {
@@ -1373,7 +1395,12 @@ public class VotingServer {
         for (Option opt : poll.options) {
             totalVotes += opt.votes;
         }
-        List<String> userVotes = currentUser != null ? poll.voterChoices.get(currentUser.id) : null;
+        List<String> userVotes = (!poll.secretBallot && currentUser != null)
+                ? poll.voterChoices.get(currentUser.id)
+                : null;
+        boolean hasVoted = currentUser != null && (poll.secretBallot
+                ? poll.secretVoters.contains(currentUser.id)
+                : userVotes != null);
         boolean canManage = canManagePoll(currentUser, poll);
 
         StringBuilder sb = new StringBuilder();
@@ -1383,14 +1410,15 @@ public class VotingServer {
         sb.append("\"description\":").append(Json.quote(poll.description)).append(',');
         sb.append("\"multipleChoice\":").append(poll.multipleChoice).append(',');
         sb.append("\"allowMultipleVotes\":").append(poll.allowMultipleVotes).append(',');
+        sb.append("\"secretBallot\":").append(poll.secretBallot).append(',');
         sb.append("\"closed\":").append(poll.closed).append(',');
         sb.append("\"createdAt\":").append(poll.createdAt).append(',');
         sb.append("\"createdBy\":").append(Json.quote(poll.createdBy == null ? "" : poll.createdBy)).append(',');
         sb.append("\"createdByName\":").append(Json.quote(poll.createdByName == null ? "Administrador" : poll.createdByName)).append(',');
         sb.append("\"canManage\":").append(canManage).append(',');
         sb.append("\"totalVotes\":").append(totalVotes).append(',');
-        sb.append("\"voterCount\":").append(poll.voterChoices.size()).append(',');
-        sb.append("\"hasVoted\":").append(userVotes != null).append(',');
+        sb.append("\"voterCount\":").append(poll.getVoterCount()).append(',');
+        sb.append("\"hasVoted\":").append(hasVoted).append(',');
         sb.append("\"userVotes\":[");
         if (userVotes != null) {
             for (int i = 0; i < userVotes.size(); i++) {
@@ -1647,6 +1675,7 @@ public class VotingServer {
             poll.description = getString(m, "description", "");
             poll.multipleChoice = getBoolean(m, "multipleChoice", false);
             poll.allowMultipleVotes = getBoolean(m, "allowMultipleVotes", false);
+            poll.secretBallot = getBoolean(m, "secretBallot", false);
             poll.closed = getBoolean(m, "closed", false);
             poll.createdAt = getLong(m, "createdAt", Instant.now().toEpochMilli());
             poll.createdBy = getString(m, "createdBy", "usr_admin");
@@ -1665,16 +1694,27 @@ public class VotingServer {
                     }
                 }
             }
-            Object vc = m.get("voterChoices");
-            if (vc instanceof Map) {
-                Map<String, Object> vcm = (Map<String, Object>) vc;
-                for (Map.Entry<String, Object> entry : vcm.entrySet()) {
-                    if (entry.getValue() instanceof List) {
-                        List<String> chosen = new ArrayList<>();
-                        for (Object cid : (List<Object>) entry.getValue()) {
-                            if (cid != null) chosen.add(cid.toString());
+            if (!poll.secretBallot) {
+                Object vc = m.get("voterChoices");
+                if (vc instanceof Map) {
+                    Map<String, Object> vcm = (Map<String, Object>) vc;
+                    for (Map.Entry<String, Object> entry : vcm.entrySet()) {
+                        if (entry.getValue() instanceof List) {
+                            List<String> chosen = new ArrayList<>();
+                            for (Object cid : (List<Object>) entry.getValue()) {
+                                if (cid != null) chosen.add(cid.toString());
+                            }
+                            poll.voterChoices.put(entry.getKey(), chosen);
                         }
-                        poll.voterChoices.put(entry.getKey(), chosen);
+                    }
+                }
+            }
+            Object sv = m.get("secretVoters");
+            if (sv instanceof List) {
+                for (Object vid : (List<Object>) sv) {
+                    if (vid != null) {
+                        String s = vid.toString().trim();
+                        if (!s.isEmpty()) poll.secretVoters.add(s);
                     }
                 }
             }
@@ -1696,6 +1736,7 @@ public class VotingServer {
                 sb.append("\"description\":").append(Json.quote(p.description)).append(',');
                 sb.append("\"multipleChoice\":").append(p.multipleChoice).append(',');
                 sb.append("\"allowMultipleVotes\":").append(p.allowMultipleVotes).append(',');
+                sb.append("\"secretBallot\":").append(p.secretBallot).append(',');
                 sb.append("\"closed\":").append(p.closed).append(',');
                 sb.append("\"createdAt\":").append(p.createdAt).append(',');
                 sb.append("\"createdBy\":").append(Json.quote(p.createdBy == null ? "" : p.createdBy)).append(',');
@@ -1709,18 +1750,28 @@ public class VotingServer {
                             .append(",\"votes\":").append(o.votes).append('}');
                 }
                 sb.append("],\"voterChoices\":{");
-                int vIdx = 0;
-                for (Map.Entry<String, List<String>> entry : p.voterChoices.entrySet()) {
-                    if (vIdx++ > 0) sb.append(',');
-                    sb.append(Json.quote(entry.getKey())).append(":[");
-                    List<String> list = entry.getValue();
-                    for (int j = 0; j < list.size(); j++) {
-                        if (j > 0) sb.append(',');
-                        sb.append(Json.quote(list.get(j)));
+                if (!p.secretBallot) {
+                    int vIdx = 0;
+                    for (Map.Entry<String, List<String>> entry : p.voterChoices.entrySet()) {
+                        if (vIdx++ > 0) sb.append(',');
+                        sb.append(Json.quote(entry.getKey())).append(":[");
+                        List<String> list = entry.getValue();
+                        for (int j = 0; j < list.size(); j++) {
+                            if (j > 0) sb.append(',');
+                            sb.append(Json.quote(list.get(j)));
+                        }
+                        sb.append(']');
                     }
-                    sb.append(']');
                 }
-                sb.append("}}");
+                sb.append("},\"secretVoters\":[");
+                if (p.secretBallot) {
+                    int sIdx = 0;
+                    for (String voterId : p.secretVoters) {
+                        if (sIdx++ > 0) sb.append(',');
+                        sb.append(Json.quote(voterId));
+                    }
+                }
+                sb.append("]}");
             }
             sb.append("\n]\n");
             Files.writeString(dataFile, sb.toString(), StandardCharsets.UTF_8);

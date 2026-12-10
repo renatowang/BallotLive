@@ -5,7 +5,7 @@ Aplicativo web completo de votação online em português do Brasil (`pt-BR`), c
 ## Funcionalidades
 
 - **Enquetes e Votação ao Vivo**:
-  - Criação de enquetes com 2 a 12 opções, escolha única ou múltipla escolha e Modo Quiosque/Demonstração.
+  - Criação de enquetes com 2 a 12 opções, escolha única ou múltipla escolha, **Votação Secreta** (votos desvinculados dos votantes) e Modo Quiosque/Demonstração.
   - Resultados ao vivo em tempo real via SSE (`/api/events`) com barras proporcionais, destaque de liderança/empate e links diretos compartilháveis (`#poll/<id>`).
   - Busca, filtro por status (`Todas`, `Abertas`, `Encerradas`) e Modo Claro / Modo Escuro.
 - **Usuários com Senha e Permissões de Acesso (RBAC)**:
@@ -18,7 +18,7 @@ Aplicativo web completo de votação online em português do Brasil (`pt-BR`), c
   - Contas criadas pelo Administrador (ou com senha redefinida) exigem troca obrigatória de senha no primeiro acesso (`mustChangePassword`), com bloqueio real no backend (`403`) até a troca ser concluída.
   - Botão **Senha** no cabeçalho para alteração voluntária de senha a qualquer momento.
 - **Relatórios Detalhados e Consolidados**:
-  - **Relatório Detalhado Individual** por enquete com metadados, KPIs, margem de vantagem, tabela ranqueada e **Auditoria de Votos Autenticados** (visível apenas para gestores).
+  - **Relatório Detalhado Individual** por enquete com metadados, KPIs, margem de vantagem, tabela ranqueada e **Auditoria de Votos Autenticados** (visível apenas para gestores e automaticamente desativada em enquetes de votação secreta).
   - **Relatório Geral** de **todas as enquetes** ou **somente das enquetes selecionadas** (via modo de seleção direta nos cards ou seletor dentro do modal).
   - Exportação em **CSV** (UTF-8 com BOM para Excel), **JSON** e **Imprimir / Salvar PDF** (`@media print`).
 

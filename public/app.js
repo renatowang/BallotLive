@@ -162,6 +162,7 @@
     addOptionBtn: document.getElementById("add-option-btn"),
     optMultipleChoice: document.getElementById("opt-multiple-choice"),
     optAllowRevote: document.getElementById("opt-allow-revote"),
+    optSecretBallot: document.getElementById("opt-secret-ballot"),
     createFormError: document.getElementById("create-form-error"),
     submitCreateBtn: document.getElementById("submit-create-btn"),
 
@@ -308,6 +309,13 @@
     return u.role === "MODERATOR" && poll.createdBy === u.id;
   }
 
+  const LOCK_ICON_SVG =
+    '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>';
+
+  function secretBadgeHtml(label = "Votação secreta") {
+    return `<span class="badge badge-secret">${LOCK_ICON_SVG}<span>${escapeHtml(label)}</span></span>`;
+  }
+
   function upsertPollFromEvent(incoming) {
     const existing = state.polls.find((p) => p.id === incoming.id);
     const merged = existing
@@ -315,7 +323,7 @@
           ...incoming,
           canManage: computeCanManage(incoming),
           hasVoted: incoming.totalVotes === 0 ? false : existing.hasVoted,
-          userVotes: incoming.totalVotes === 0 ? [] : existing.userVotes,
+          userVotes: incoming.secretBallot || incoming.totalVotes === 0 ? [] : existing.userVotes,
         }
       : {
           ...incoming,
@@ -429,7 +437,7 @@
       if (state.filter === "open" && p.closed) return false;
       if (state.filter === "closed" && !p.closed) return false;
       if (q) {
-        const hay = `${p.title} ${p.description} ${p.createdByName || ""} ${p.options.map((o) => o.text).join(" ")}`.toLowerCase();
+        const hay = `${p.title} ${p.description} ${p.createdByName || ""} ${p.secretBallot ? "votação secreta secreto sigilo" : ""} ${p.options.map((o) => o.text).join(" ")}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -464,6 +472,7 @@
             <div class="badge-row">
               <span class="badge ${poll.closed ? "badge-closed" : "badge-open"}">${poll.closed ? "Encerrada" : "Aberta"}</span>
               <span class="badge badge-mode">${poll.multipleChoice ? "Múltipla escolha" : "Escolha única"}</span>
+              ${poll.secretBallot ? secretBadgeHtml("Secreta") : ""}
             </div>
             <label class="card-select-checkbox">
               <input type="checkbox" data-select-poll="${escapeHtml(poll.id)}" ${isSelected ? "checked" : ""} aria-label="Selecionar enquete ${escapeHtml(poll.title)}">
@@ -473,6 +482,7 @@
         : `<div class="badge-row">
             <span class="badge ${poll.closed ? "badge-closed" : "badge-open"}">${poll.closed ? "Encerrada" : "Aberta"}</span>
             <span class="badge badge-mode">${poll.multipleChoice ? "Múltipla escolha" : "Escolha única"}</span>
+            ${poll.secretBallot ? secretBadgeHtml("Votação secreta") : ""}
             ${poll.hasVoted ? '<span class="badge badge-voted">Votado</span>' : ""}
           </div>`;
 
@@ -556,6 +566,7 @@
     el.detailBadges.innerHTML = `
       <span class="badge ${poll.closed ? "badge-closed" : "badge-open"}">${poll.closed ? "Encerrada" : "Aberta para Votação"}</span>
       <span class="badge badge-mode">${poll.multipleChoice ? "Múltipla Escolha" : "Escolha Única"}</span>
+      ${poll.secretBallot ? secretBadgeHtml("Votação Secreta") : ""}
       ${poll.allowMultipleVotes ? '<span class="badge badge-mode">Modo Quiosque</span>' : ""}
       ${poll.hasVoted ? '<span class="badge badge-voted">Você Votou</span>' : ""}
     `;
@@ -592,15 +603,23 @@
       el.votedBanner.className = "info-banner is-closed";
       el.votedBanner.textContent = "Esta enquete está encerrada. A votação foi desativada, mas você ainda pode consultar os resultados finais.";
     } else if (isGuest) {
-      el.votedBanner.className = "info-banner";
+      el.votedBanner.className = poll.secretBallot ? "info-banner is-secret" : "info-banner";
+      const guestMsg = poll.secretBallot
+        ? "Esta é uma votação secreta: sua escolha não será associada à sua conta. Faça login apenas para validar sua participação."
+        : "Faça login para registrar seu voto autenticado nesta enquete.";
       el.votedBanner.innerHTML = `
-        <span>Faça login para registrar seu voto autenticado nesta enquete.</span>
+        <span class="info-banner-copy">${poll.secretBallot ? LOCK_ICON_SVG : ""}<span>${escapeHtml(guestMsg)}</span></span>
         <button type="button" class="btn btn-primary btn-sm" id="inline-login-btn">Entrar para Votar</button>
       `;
       el.votedBanner.querySelector("#inline-login-btn")?.addEventListener("click", () => openAuthModal("login"));
     } else if (poll.hasVoted && !poll.allowMultipleVotes) {
-      el.votedBanner.className = "info-banner";
-      el.votedBanner.textContent = "Seu voto foi registrado na sua conta! Obrigado por participar.";
+      el.votedBanner.className = poll.secretBallot ? "info-banner is-secret" : "info-banner";
+      el.votedBanner.innerHTML = poll.secretBallot
+        ? `<span class="info-banner-copy">${LOCK_ICON_SVG}<span>Seu voto secreto foi computado! Para preservar o sigilo, sua escolha não fica associada à sua conta.</span></span>`
+        : "Seu voto foi registrado na sua conta! Obrigado por participar.";
+    } else if (poll.secretBallot) {
+      el.votedBanner.className = "info-banner is-secret";
+      el.votedBanner.innerHTML = `<span class="info-banner-copy">${LOCK_ICON_SVG}<span>Votação secreta ativa: os votos dados não são associados aos votantes. Registramos apenas que você participou.</span></span>`;
     } else {
       el.votedBanner.className = "info-banner hidden";
     }
@@ -1117,7 +1136,11 @@
       state.selectedOptionIds.clear();
       state.detailTab = "results";
       render();
-      showToast("Voto enviado! Exibindo resultados ao vivo.");
+      showToast(
+        poll.secretBallot
+          ? "Voto secreto computado com sigilo! Exibindo resultados ao vivo."
+          : "Voto enviado! Exibindo resultados ao vivo."
+      );
     } catch (err) {
       showToast(err.message || "Não foi possível enviar o voto.", true);
       el.submitVoteBtn.disabled = false;
@@ -1331,6 +1354,7 @@
           options,
           multipleChoice: el.optMultipleChoice.checked,
           allowMultipleVotes: el.optAllowRevote.checked,
+          secretBallot: el.optSecretBallot.checked,
         }),
       });
       if (!state.polls.some((p) => p.id === created.id)) {
@@ -1482,10 +1506,13 @@
             <span>ID: <strong>${escapeHtml(p.id)}</strong></span>
             <span>Criada por: <strong>${escapeHtml(p.createdByName)}</strong></span>
             <span>Data de criação: <strong>${formatDateTime(p.createdAt)}</strong></span>
-            <span>Modo: <strong>${p.multipleChoice ? "Múltipla escolha" : "Escolha única"}${p.allowMultipleVotes ? " · Quiosque" : ""}</strong></span>
+            <span>Modo: <strong>${p.multipleChoice ? "Múltipla escolha" : "Escolha única"}${p.secretBallot ? " · Votação secreta" : ""}${p.allowMultipleVotes ? " · Quiosque" : ""}</strong></span>
           </div>
         </div>
-        <span class="badge ${p.closed ? "badge-closed" : "badge-open"}">${p.closed ? "Encerrada" : "Aberta"}</span>
+        <div class="badge-row">
+          ${p.secretBallot ? secretBadgeHtml("Votação secreta") : ""}
+          <span class="badge ${p.closed ? "badge-closed" : "badge-open"}">${p.closed ? "Encerrada" : "Aberta"}</span>
+        </div>
       </div>
 
       <div class="report-kpi-grid">
@@ -1497,7 +1524,7 @@
         <div class="report-kpi">
           <span class="report-kpi-label">Votantes Autenticados</span>
           <span class="report-kpi-value">${p.voterCount.toLocaleString("pt-BR")}</span>
-          <span class="report-kpi-sub">Registros vinculados à conta</span>
+          <span class="report-kpi-sub">${p.secretBallot ? "Participação sem vínculo com o voto" : "Registros vinculados à conta"}</span>
         </div>
         <div class="report-kpi">
           <span class="report-kpi-label">${p.closed ? "Opção Vencedora" : "Na Liderança"}</span>
@@ -1537,7 +1564,7 @@
           <tr>
             <td><strong>${escapeHtml(p.title)}</strong></td>
             <td><span class="badge ${p.closed ? "badge-closed" : "badge-open"}">${p.closed ? "Encerrada" : "Aberta"}</span></td>
-            <td>${p.multipleChoice ? "Múltipla" : "Única"}</td>
+            <td>${p.multipleChoice ? "Múltipla" : "Única"}${p.secretBallot ? " · Secreta" : ""}</td>
             <td>${escapeHtml(p.createdByName)}</td>
             <td class="num"><strong>${p.totalVotes.toLocaleString("pt-BR")}</strong></td>
             <td class="num">${p.voterCount.toLocaleString("pt-BR")}</td>
@@ -1645,13 +1672,17 @@
               <span>${p.closed ? "Encerrada" : "Aberta"}</span>
               <span>•</span>
               <span>${p.multipleChoice ? "Múltipla escolha" : "Escolha única"}</span>
+              ${p.secretBallot ? "<span>•</span><span>Votação secreta</span>" : ""}
               <span>•</span>
               <span>Por ${escapeHtml(p.createdByName)}</span>
               <span>•</span>
               <span>${p.totalVotes.toLocaleString("pt-BR")} votos</span>
             </div>
           </div>
-          <span class="badge ${p.closed ? "badge-closed" : "badge-open"}">${p.closed ? "Encerrada" : "Aberta"}</span>
+          <div class="badge-row">
+            ${p.secretBallot ? secretBadgeHtml("Secreta") : ""}
+            <span class="badge ${p.closed ? "badge-closed" : "badge-open"}">${p.closed ? "Encerrada" : "Aberta"}</span>
+          </div>
         </div>`
       : `<div class="report-section-head"><h4>Distribuição Detalhada dos Votos</h4></div>`;
 
@@ -1678,6 +1709,17 @@
   }
 
   function renderPollAuditSectionHtml(p) {
+    if (p.secretBallot) {
+      return `
+        <div class="report-section">
+          <div class="report-section-head">
+            <h4>Auditoria Individual (Votação Secreta)</h4>
+            ${secretBadgeHtml("Sigilo garantido")}
+          </div>
+          <p class="confirm-text" style="margin:0">Esta enquete utiliza votação secreta. Os votos computados não são associados às contas dos votantes — apenas o registro de participação é mantido para evitar duplicidade.</p>
+        </div>
+      `;
+    }
     if (!p.includeAudit) return "";
     if (!p.voterAudit || p.voterAudit.length === 0) {
       return `
@@ -1731,7 +1773,7 @@
     const { mode, scope, data } = state.activeReport;
     const pollsList = mode === "single" ? [data.poll] : data.polls;
     const rows = [
-      ["ID Enquete", "Enquete", "Status", "Tipo", "Criador", "Posição", "Opção", "Votos", "Porcentagem", "Total Enquete", "Votantes Autenticados"],
+      ["ID Enquete", "Enquete", "Status", "Tipo", "Votação Secreta", "Criador", "Posição", "Opção", "Votos", "Porcentagem", "Total Enquete", "Votantes Autenticados"],
     ];
     for (const p of pollsList) {
       for (const opt of p.options) {
@@ -1740,6 +1782,7 @@
           p.title,
           p.closed ? "Encerrada" : "Aberta",
           p.multipleChoice ? "Múltipla escolha" : "Escolha única",
+          p.secretBallot ? "Sim" : "Não",
           p.createdByName,
           String(opt.rank),
           opt.text,
