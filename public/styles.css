@@ -22,6 +22,8 @@
   --danger-soft: #fef2f2;
   --purple: #7c3aed;
   --purple-soft: #f5f3ff;
+  --restricted: #0369a1;
+  --restricted-soft: #e0f2fe;
 
   --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
   --shadow-md: 0 6px 20px rgba(15, 23, 42, 0.07);
@@ -54,6 +56,8 @@
   --danger-soft: rgba(239, 68, 68, 0.15);
   --purple: #a78bfa;
   --purple-soft: rgba(167, 139, 250, 0.16);
+  --restricted: #38bdf8;
+  --restricted-soft: rgba(56, 189, 248, 0.16);
 
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
   --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.35);
@@ -634,6 +638,11 @@ body {
   color: var(--purple);
 }
 
+.badge-restricted {
+  background: var(--restricted-soft);
+  color: var(--restricted);
+}
+
 .poll-card-title {
   margin: 0;
   font-size: 1.08rem;
@@ -839,6 +848,16 @@ body {
 .info-banner.is-secret {
   background: var(--purple-soft);
   color: var(--purple);
+}
+
+.info-banner.is-restricted {
+  background: var(--restricted-soft);
+  color: var(--restricted);
+}
+
+.info-banner.is-denied {
+  background: var(--danger-soft);
+  color: var(--danger);
 }
 
 .info-banner-copy {
@@ -1440,6 +1459,128 @@ body {
   display: block;
   font-size: 0.78rem;
   color: var(--text-soft);
+}
+
+.voters-picker-box {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: var(--surface);
+  margin-bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.voters-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.voters-picker-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.voters-search-input {
+  min-height: 36px;
+  padding: 7px 11px;
+  font-size: 0.86rem;
+}
+
+.voters-picker-list {
+  max-height: 190px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-right: 4px;
+}
+
+.voter-picker-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.voter-picker-item:hover {
+  border-color: var(--primary);
+}
+
+.voter-picker-item.is-checked {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.voter-picker-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.voter-picker-left input {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--primary);
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.voter-picker-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.voter-picker-name {
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.voter-picker-handle {
+  font-size: 0.76rem;
+  color: var(--text-soft);
+}
+
+.voters-picker-empty {
+  font-size: 0.84rem;
+  color: var(--text-soft);
+  text-align: center;
+  padding: 14px 8px;
+}
+
+.allowed-voters-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.allowed-voter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  font-size: 0.8rem;
+  font-weight: 600;
 }
 
 .form-error {

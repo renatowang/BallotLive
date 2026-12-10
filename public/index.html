@@ -262,6 +262,7 @@
         <div class="manage-bar hidden" id="manage-bar" aria-label="Gerenciar enquete">
           <span class="manage-label">Gerenciar Enquete</span>
           <div class="manage-actions">
+            <button type="button" class="btn btn-secondary btn-sm" id="manage-voters-btn">Votantes</button>
             <button type="button" class="btn btn-secondary btn-sm" id="toggle-close-btn">Encerrar Enquete</button>
             <button type="button" class="btn btn-secondary btn-sm" id="reset-votes-btn">Zerar Votos</button>
             <button type="button" class="btn btn-danger-ghost btn-sm" id="delete-poll-btn">Excluir</button>
@@ -541,6 +542,29 @@
               <small>Os votos não são associados aos votantes — ninguém (nem administradores) vê a escolha individual</small>
             </span>
           </label>
+          <label class="toggle-row">
+            <input type="checkbox" id="opt-restricted-voting">
+            <span>
+              <strong>Restringir votantes</strong>
+              <small>Apenas os usuários selecionados abaixo poderão votar nesta enquete</small>
+            </span>
+          </label>
+        </div>
+
+        <div id="create-voters-section" class="voters-picker-box hidden">
+          <div class="voters-picker-head">
+            <label for="create-voters-search" class="form-label" style="margin:0">Usuários autorizados a votar <span class="required">*</span></label>
+            <span id="create-voters-count" class="badge badge-restricted">0 selecionados</span>
+          </div>
+          <div class="voters-picker-controls">
+            <input type="search" id="create-voters-search" class="form-input voters-search-input" placeholder="Buscar usuário por nome ou @usuário…" autocomplete="off">
+            <div class="selection-quick-btns">
+              <button type="button" class="btn btn-ghost btn-sm" id="create-voters-all">Todos</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="create-voters-only">Eleitores</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="create-voters-clear">Limpar</button>
+            </div>
+          </div>
+          <div id="create-voters-list" class="voters-picker-list" role="group" aria-label="Selecionar usuários autorizados a votar"></div>
         </div>
 
         <p id="create-form-error" class="form-error hidden" role="alert"></p>
@@ -548,6 +572,59 @@
         <div class="modal-footer">
           <button type="button" class="btn btn-ghost" id="cancel-create-btn">Cancelar</button>
           <button type="submit" class="btn btn-primary" id="submit-create-btn">Publicar Enquete</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal Gerenciar Votantes Autorizados da Enquete -->
+  <div class="modal-backdrop hidden" id="poll-voters-modal">
+    <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="poll-voters-modal-title">
+      <div class="modal-header">
+        <div>
+          <h2 id="poll-voters-modal-title">Votantes Autorizados</h2>
+          <p id="poll-voters-modal-subtitle" class="modal-subtitle"></p>
+        </div>
+        <button type="button" class="icon-btn" id="close-poll-voters-modal" aria-label="Fechar janela de votantes autorizados">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+
+      <form id="poll-voters-form" class="modal-body" novalidate>
+        <div class="settings-box">
+          <label class="toggle-row">
+            <input type="checkbox" id="edit-restricted-voting">
+            <span>
+              <strong>Restringir votação a usuários selecionados</strong>
+              <small>Quando desmarcado, qualquer usuário autenticado pode votar</small>
+            </span>
+          </label>
+        </div>
+
+        <div id="edit-voters-section" class="voters-picker-box hidden">
+          <div class="voters-picker-head">
+            <label for="edit-voters-search" class="form-label" style="margin:0">Usuários autorizados <span class="required">*</span></label>
+            <span id="edit-voters-count" class="badge badge-restricted">0 selecionados</span>
+          </div>
+          <div class="voters-picker-controls">
+            <input type="search" id="edit-voters-search" class="form-input voters-search-input" placeholder="Buscar usuário por nome ou @usuário…" autocomplete="off">
+            <div class="selection-quick-btns">
+              <button type="button" class="btn btn-ghost btn-sm" id="edit-voters-all">Todos</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="edit-voters-only">Eleitores</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="edit-voters-clear">Limpar</button>
+            </div>
+          </div>
+          <div id="edit-voters-list" class="voters-picker-list" role="group" aria-label="Editar usuários autorizados a votar"></div>
+        </div>
+
+        <p id="poll-voters-error" class="form-error hidden" role="alert"></p>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" id="cancel-poll-voters-btn">Cancelar</button>
+          <button type="submit" class="btn btn-primary" id="save-poll-voters-btn">Salvar Permissões</button>
         </div>
       </form>
     </div>

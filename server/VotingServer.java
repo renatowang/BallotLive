@@ -110,6 +110,7 @@ public class VotingServer {
         boolean multipleChoice;
         boolean allowMultipleVotes;
         boolean secretBallot;
+        boolean restrictedVoting;
         boolean closed;
         long createdAt;
         String createdBy;     // userId do criador
@@ -119,6 +120,8 @@ public class VotingServer {
         Map<String, List<String>> voterChoices = new LinkedHashMap<>();
         // Conjunto ordenado de userIds que já participaram em votação secreta (sem vínculo com as opções escolhidas)
         Set<String> secretVoters = new TreeSet<>();
+        // Conjunto ordenado de userIds autorizados a votar quando restrictedVoting == true
+        Set<String> allowedVoterIds = new TreeSet<>();
 
         int getVoterCount() {
             return secretBallot ? secretVoters.size() : voterChoices.size();
@@ -285,6 +288,12 @@ public class VotingServer {
 
     private boolean canManageUsers(User user) {
         return user != null && user.active && !user.mustChangePassword && user.role == Role.ADMIN;
+    }
+
+    private boolean canUserVoteInPoll(User user, Poll poll) {
+        if (user == null || !user.active || user.mustChangePassword || poll == null) return false;
+        if (!poll.restrictedVoting) return true;
+        return poll.allowedVoterIds.contains(user.id);
     }
 
     private void handleAuthApi(HttpExchange ex) throws IOException {
@@ -474,16 +483,36 @@ public class VotingServer {
             sendError(ex, 403, "\u00c9 obrigat\u00f3rio alterar sua senha no primeiro acesso antes de continuar");
             return;
         }
-        if (!canManageUsers(current)) {
-            sendError(ex, 403, "Acesso restrito a administradores");
-            return;
-        }
 
         String path = ex.getRequestURI().getPath();
         String suffix = path.equals("/api/users") || path.equals("/api/users/")
                 ? ""
                 : path.substring("/api/users/".length());
         if (suffix.endsWith("/")) suffix = suffix.substring(0, suffix.length() - 1);
+
+        // Endpoint seguro para ADMIN e MODERATOR selecionarem votantes autorizados
+        if ("selectable".equals(suffix)) {
+            if (!"GET".equals(method)) {
+                sendError(ex, 405, "M\u00e9todo n\u00e3o permitido");
+                return;
+            }
+            if (!canCreatePoll(current)) {
+                sendError(ex, 403, "Acesso restrito a administradores e moderadores");
+                return;
+            }
+            try {
+                handleListSelectableUsers(ex);
+            } catch (Exception e) {
+                e.printStackTrace();
+                sendError(ex, 500, "Erro interno do servidor");
+            }
+            return;
+        }
+
+        if (!canManageUsers(current)) {
+            sendError(ex, 403, "Acesso restrito a administradores");
+            return;
+        }
 
         try {
             if (suffix.isEmpty()) {
@@ -510,6 +539,30 @@ public class VotingServer {
             e.printStackTrace();
             sendError(ex, 500, "Erro interno do servidor");
         }
+    }
+
+    private synchronized void handleListSelectableUsers(HttpExchange ex) throws IOException {
+        List<User> list = new ArrayList<>(users.values());
+        list.sort((a, b) -> {
+            int activeCmp = Boolean.compare(b.active, a.active);
+            if (activeCmp != 0) return activeCmp;
+            return a.name.compareToIgnoreCase(b.name);
+        });
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"users\":[");
+        for (int i = 0; i < list.size(); i++) {
+            User u = list.get(i);
+            if (i > 0) sb.append(',');
+            sb.append('{');
+            sb.append("\"id\":").append(Json.quote(u.id)).append(',');
+            sb.append("\"username\":").append(Json.quote(u.username)).append(',');
+            sb.append("\"name\":").append(Json.quote(u.name)).append(',');
+            sb.append("\"role\":").append(Json.quote(u.role.name())).append(',');
+            sb.append("\"active\":").append(u.active);
+            sb.append('}');
+        }
+        sb.append("]}");
+        sendJson(ex, 200, sb.toString());
     }
 
     private synchronized void handleListUsers(HttpExchange ex) throws IOException {
@@ -653,6 +706,16 @@ public class VotingServer {
         users.remove(targetId);
         revokeUserSessions(targetId);
         saveUsers();
+        boolean pollsChanged = false;
+        for (Poll poll : polls.values()) {
+            if (poll.allowedVoterIds.remove(targetId)) {
+                pollsChanged = true;
+                broadcastEvent("poll_voters_updated", pollToJson(poll, null));
+            }
+        }
+        if (pollsChanged) {
+            savePolls();
+        }
         sendJson(ex, 200, "{\"deleted\":true,\"id\":" + Json.quote(targetId) + "}");
     }
 
@@ -1078,7 +1141,9 @@ public class VotingServer {
         int voterCount = poll.getVoterCount();
         double avgVotesPerVoter = voterCount == 0 ? 0.0 : ((double) totalVotes) / voterCount;
 
-        boolean includeAudit = !poll.secretBallot && canManagePoll(currentUser, poll);
+        boolean canManage = canManagePoll(currentUser, poll);
+        boolean includeAudit = !poll.secretBallot && canManage;
+        boolean includeAllowedVoters = poll.restrictedVoting && canManage;
         Map<String, String> optNames = new LinkedHashMap<>();
         for (Option o : poll.options) optNames.put(o.id, o.text);
 
@@ -1091,6 +1156,8 @@ public class VotingServer {
         sb.append("\"multipleChoice\":").append(poll.multipleChoice).append(',');
         sb.append("\"allowMultipleVotes\":").append(poll.allowMultipleVotes).append(',');
         sb.append("\"secretBallot\":").append(poll.secretBallot).append(',');
+        sb.append("\"restrictedVoting\":").append(poll.restrictedVoting).append(',');
+        sb.append("\"allowedVoterCount\":").append(poll.restrictedVoting ? poll.allowedVoterIds.size() : 0).append(',');
         sb.append("\"createdAt\":").append(poll.createdAt).append(',');
         sb.append("\"createdByName\":").append(Json.quote(poll.createdByName == null ? "Administrador" : poll.createdByName)).append(',');
         sb.append("\"totalVotes\":").append(totalVotes).append(',');
@@ -1143,6 +1210,26 @@ public class VotingServer {
                 sb.append("]}");
             }
         }
+        sb.append("],\"includeAllowedVoters\":").append(includeAllowedVoters);
+        sb.append(",\"allowedVoters\":[");
+        if (includeAllowedVoters) {
+            List<User> allowedList = new ArrayList<>();
+            for (String uid : poll.allowedVoterIds) {
+                User u = users.get(uid);
+                if (u != null) allowedList.add(u);
+            }
+            allowedList.sort((a, b) -> a.name.compareToIgnoreCase(b.name));
+            for (int i = 0; i < allowedList.size(); i++) {
+                User u = allowedList.get(i);
+                if (i > 0) sb.append(',');
+                sb.append('{');
+                sb.append("\"id\":").append(Json.quote(u.id)).append(',');
+                sb.append("\"name\":").append(Json.quote(u.name)).append(',');
+                sb.append("\"username\":").append(Json.quote(u.username)).append(',');
+                sb.append("\"role\":").append(Json.quote(u.role.name()));
+                sb.append('}');
+            }
+        }
         sb.append("]}");
         return sb.toString();
     }
@@ -1174,6 +1261,12 @@ public class VotingServer {
         boolean multipleChoice = getBoolean(data, "multipleChoice", false);
         boolean allowMultipleVotes = getBoolean(data, "allowMultipleVotes", false);
         boolean secretBallot = getBoolean(data, "secretBallot", false);
+        boolean restrictedVoting = getBoolean(data, "restrictedVoting", false);
+        Set<String> allowedVoterIds = extractValidUserIds(data.get("allowedVoterIds"));
+        if (restrictedVoting && allowedVoterIds.isEmpty()) {
+            sendError(ex, 400, "Selecione pelo menos um usu\u00e1rio autorizado para a vota\u00e7\u00e3o restrita");
+            return;
+        }
 
         if (title.isEmpty() || title.length() > 160) {
             sendError(ex, 400, "A pergunta da enquete deve ter entre 1 e 160 caracteres");
@@ -1213,6 +1306,10 @@ public class VotingServer {
         poll.multipleChoice = multipleChoice;
         poll.allowMultipleVotes = allowMultipleVotes;
         poll.secretBallot = secretBallot;
+        poll.restrictedVoting = restrictedVoting;
+        if (restrictedVoting) {
+            poll.allowedVoterIds.addAll(allowedVoterIds);
+        }
         poll.closed = false;
         poll.createdAt = Instant.now().toEpochMilli();
         poll.createdBy = currentUser.id;
@@ -1247,6 +1344,10 @@ public class VotingServer {
         }
         if (poll.closed) {
             sendError(ex, 409, "Esta enquete est\u00e1 encerrada e n\u00e3o aceita mais votos");
+            return;
+        }
+        if (poll.restrictedVoting && !poll.allowedVoterIds.contains(currentUser.id)) {
+            sendError(ex, 403, "Voc\u00ea n\u00e3o tem permiss\u00e3o para votar nesta enquete (vota\u00e7\u00e3o restrita a usu\u00e1rios selecionados)");
             return;
         }
 
@@ -1346,6 +1447,7 @@ public class VotingServer {
         Map<String, Object> data = (Map<String, Object>) parsed;
         String action = getString(data, "action", "");
 
+        boolean votersUpdated = false;
         if ("toggle_close".equals(action)) {
             poll.closed = !poll.closed;
         } else if ("reset".equals(action)) {
@@ -1354,6 +1456,19 @@ public class VotingServer {
             }
             poll.voterChoices.clear();
             poll.secretVoters.clear();
+        } else if ("update_voters".equals(action)) {
+            boolean nextRestricted = getBoolean(data, "restrictedVoting", poll.restrictedVoting);
+            Set<String> nextAllowed = extractValidUserIds(data.get("allowedVoterIds"));
+            if (nextRestricted && nextAllowed.isEmpty()) {
+                sendError(ex, 400, "Selecione pelo menos um usu\u00e1rio autorizado para a vota\u00e7\u00e3o restrita");
+                return;
+            }
+            poll.restrictedVoting = nextRestricted;
+            poll.allowedVoterIds.clear();
+            if (nextRestricted) {
+                poll.allowedVoterIds.addAll(nextAllowed);
+            }
+            votersUpdated = true;
         } else if (data.containsKey("closed")) {
             poll.closed = getBoolean(data, "closed", poll.closed);
         } else {
@@ -1362,8 +1477,23 @@ public class VotingServer {
         }
 
         savePolls();
-        broadcastEvent("poll_updated", pollToJson(poll, null));
+        broadcastEvent(votersUpdated ? "poll_voters_updated" : "poll_updated", pollToJson(poll, null));
         sendJson(ex, 200, pollToJson(poll, currentUser));
+    }
+
+    @SuppressWarnings("unchecked")
+    private Set<String> extractValidUserIds(Object raw) {
+        Set<String> ids = new TreeSet<>();
+        if (!(raw instanceof List)) return ids;
+        for (Object item : (List<Object>) raw) {
+            if (item != null) {
+                String uid = item.toString().trim();
+                if (!uid.isEmpty() && users.containsKey(uid)) {
+                    ids.add(uid);
+                }
+            }
+        }
+        return ids;
     }
 
     private synchronized void handleDeletePoll(HttpExchange ex, String pollId, User currentUser) throws IOException {
@@ -1402,6 +1532,7 @@ public class VotingServer {
                 ? poll.secretVoters.contains(currentUser.id)
                 : userVotes != null);
         boolean canManage = canManagePoll(currentUser, poll);
+        boolean canVote = canUserVoteInPoll(currentUser, poll);
 
         StringBuilder sb = new StringBuilder();
         sb.append('{');
@@ -1411,15 +1542,26 @@ public class VotingServer {
         sb.append("\"multipleChoice\":").append(poll.multipleChoice).append(',');
         sb.append("\"allowMultipleVotes\":").append(poll.allowMultipleVotes).append(',');
         sb.append("\"secretBallot\":").append(poll.secretBallot).append(',');
+        sb.append("\"restrictedVoting\":").append(poll.restrictedVoting).append(',');
+        sb.append("\"allowedVoterCount\":").append(poll.restrictedVoting ? poll.allowedVoterIds.size() : 0).append(',');
         sb.append("\"closed\":").append(poll.closed).append(',');
         sb.append("\"createdAt\":").append(poll.createdAt).append(',');
         sb.append("\"createdBy\":").append(Json.quote(poll.createdBy == null ? "" : poll.createdBy)).append(',');
         sb.append("\"createdByName\":").append(Json.quote(poll.createdByName == null ? "Administrador" : poll.createdByName)).append(',');
         sb.append("\"canManage\":").append(canManage).append(',');
+        sb.append("\"canVote\":").append(canVote).append(',');
         sb.append("\"totalVotes\":").append(totalVotes).append(',');
         sb.append("\"voterCount\":").append(poll.getVoterCount()).append(',');
         sb.append("\"hasVoted\":").append(hasVoted).append(',');
-        sb.append("\"userVotes\":[");
+        sb.append("\"allowedVoterIds\":[");
+        if (canManage && poll.restrictedVoting) {
+            int aIdx = 0;
+            for (String uid : poll.allowedVoterIds) {
+                if (aIdx++ > 0) sb.append(',');
+                sb.append(Json.quote(uid));
+            }
+        }
+        sb.append("],\"userVotes\":[");
         if (userVotes != null) {
             for (int i = 0; i < userVotes.size(); i++) {
                 if (i > 0) sb.append(',');
@@ -1676,6 +1818,7 @@ public class VotingServer {
             poll.multipleChoice = getBoolean(m, "multipleChoice", false);
             poll.allowMultipleVotes = getBoolean(m, "allowMultipleVotes", false);
             poll.secretBallot = getBoolean(m, "secretBallot", false);
+            poll.restrictedVoting = getBoolean(m, "restrictedVoting", false);
             poll.closed = getBoolean(m, "closed", false);
             poll.createdAt = getLong(m, "createdAt", Instant.now().toEpochMilli());
             poll.createdBy = getString(m, "createdBy", "usr_admin");
@@ -1718,6 +1861,15 @@ public class VotingServer {
                     }
                 }
             }
+            Object av = m.get("allowedVoterIds");
+            if (av instanceof List) {
+                for (Object vid : (List<Object>) av) {
+                    if (vid != null) {
+                        String s = vid.toString().trim();
+                        if (!s.isEmpty()) poll.allowedVoterIds.add(s);
+                    }
+                }
+            }
             polls.put(poll.id, poll);
         }
     }
@@ -1737,6 +1889,7 @@ public class VotingServer {
                 sb.append("\"multipleChoice\":").append(p.multipleChoice).append(',');
                 sb.append("\"allowMultipleVotes\":").append(p.allowMultipleVotes).append(',');
                 sb.append("\"secretBallot\":").append(p.secretBallot).append(',');
+                sb.append("\"restrictedVoting\":").append(p.restrictedVoting).append(',');
                 sb.append("\"closed\":").append(p.closed).append(',');
                 sb.append("\"createdAt\":").append(p.createdAt).append(',');
                 sb.append("\"createdBy\":").append(Json.quote(p.createdBy == null ? "" : p.createdBy)).append(',');
@@ -1768,6 +1921,14 @@ public class VotingServer {
                     int sIdx = 0;
                     for (String voterId : p.secretVoters) {
                         if (sIdx++ > 0) sb.append(',');
+                        sb.append(Json.quote(voterId));
+                    }
+                }
+                sb.append("],\"allowedVoterIds\":[");
+                if (p.restrictedVoting) {
+                    int aIdx = 0;
+                    for (String voterId : p.allowedVoterIds) {
+                        if (aIdx++ > 0) sb.append(',');
                         sb.append(Json.quote(voterId));
                     }
                 }

@@ -28,6 +28,9 @@
     resetPassTarget: null,
     selectMode: false,
     selectedPollIds: new Set(),
+    selectableUsers: [],
+    createAllowedVoterIds: new Set(),
+    editAllowedVoterIds: new Set(),
     activeReport: null, // { mode: 'single'|'summary', scope: 'all'|'selected', data }
   };
 
@@ -90,6 +93,7 @@
     resultsBars: document.getElementById("results-bars"),
 
     manageBar: document.getElementById("manage-bar"),
+    manageVotersBtn: document.getElementById("manage-voters-btn"),
     toggleCloseBtn: document.getElementById("toggle-close-btn"),
     exportCsvBtn: document.getElementById("export-csv-btn"),
     resetVotesBtn: document.getElementById("reset-votes-btn"),
@@ -163,8 +167,33 @@
     optMultipleChoice: document.getElementById("opt-multiple-choice"),
     optAllowRevote: document.getElementById("opt-allow-revote"),
     optSecretBallot: document.getElementById("opt-secret-ballot"),
+    optRestrictedVoting: document.getElementById("opt-restricted-voting"),
+    createVotersSection: document.getElementById("create-voters-section"),
+    createVotersCount: document.getElementById("create-voters-count"),
+    createVotersSearch: document.getElementById("create-voters-search"),
+    createVotersAll: document.getElementById("create-voters-all"),
+    createVotersOnly: document.getElementById("create-voters-only"),
+    createVotersClear: document.getElementById("create-voters-clear"),
+    createVotersList: document.getElementById("create-voters-list"),
     createFormError: document.getElementById("create-form-error"),
     submitCreateBtn: document.getElementById("submit-create-btn"),
+
+    // Manage Poll Voters Modal
+    pollVotersModal: document.getElementById("poll-voters-modal"),
+    pollVotersModalSubtitle: document.getElementById("poll-voters-modal-subtitle"),
+    closePollVotersModal: document.getElementById("close-poll-voters-modal"),
+    pollVotersForm: document.getElementById("poll-voters-form"),
+    editRestrictedVoting: document.getElementById("edit-restricted-voting"),
+    editVotersSection: document.getElementById("edit-voters-section"),
+    editVotersCount: document.getElementById("edit-voters-count"),
+    editVotersSearch: document.getElementById("edit-voters-search"),
+    editVotersAll: document.getElementById("edit-voters-all"),
+    editVotersOnly: document.getElementById("edit-voters-only"),
+    editVotersClear: document.getElementById("edit-voters-clear"),
+    editVotersList: document.getElementById("edit-voters-list"),
+    pollVotersError: document.getElementById("poll-voters-error"),
+    cancelPollVotersBtn: document.getElementById("cancel-poll-voters-btn"),
+    savePollVotersBtn: document.getElementById("save-poll-voters-btn"),
 
     // Report Modal
     reportModal: document.getElementById("report-modal"),
@@ -278,12 +307,17 @@
 
     es.addEventListener("poll_created", (ev) => {
       const poll = JSON.parse(ev.data);
-      upsertPollFromEvent(poll);
+      upsertPollFromEvent(poll, Boolean(poll.restrictedVoting));
     });
 
     es.addEventListener("poll_updated", (ev) => {
       const poll = JSON.parse(ev.data);
-      upsertPollFromEvent(poll);
+      upsertPollFromEvent(poll, false);
+    });
+
+    es.addEventListener("poll_voters_updated", (ev) => {
+      const poll = JSON.parse(ev.data);
+      upsertPollFromEvent(poll, true);
     });
 
     es.addEventListener("poll_deleted", (ev) => {
@@ -312,28 +346,62 @@
   const LOCK_ICON_SVG =
     '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>';
 
+  const USERS_ICON_SVG =
+    '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>';
+
   function secretBadgeHtml(label = "Votação secreta") {
     return `<span class="badge badge-secret">${LOCK_ICON_SVG}<span>${escapeHtml(label)}</span></span>`;
   }
 
-  function upsertPollFromEvent(incoming) {
+  function restrictedBadgeHtml(label = "Votação restrita") {
+    return `<span class="badge badge-restricted">${USERS_ICON_SVG}<span>${escapeHtml(label)}</span></span>`;
+  }
+
+  function isUserDeniedByRestriction(poll) {
+    return Boolean(state.currentUser && poll && poll.restrictedVoting && !poll.canVote);
+  }
+
+  async function refreshSinglePoll(pollId) {
+    try {
+      const fresh = await apiRequest(`/api/polls/${encodeURIComponent(pollId)}`);
+      const idx = state.polls.findIndex((p) => p.id === fresh.id);
+      if (idx >= 0) state.polls[idx] = fresh;
+      else state.polls.unshift(fresh);
+      render();
+    } catch (_) {}
+  }
+
+  function upsertPollFromEvent(incoming, forceRefreshEligibility = false) {
     const existing = state.polls.find((p) => p.id === incoming.id);
+    const defaultOpenCanVote = Boolean(state.currentUser?.permissions?.canVote);
     const merged = existing
       ? {
           ...incoming,
           canManage: computeCanManage(incoming),
+          canVote: incoming.restrictedVoting ? existing.canVote : defaultOpenCanVote,
+          allowedVoterIds: incoming.restrictedVoting ? (existing.allowedVoterIds || []) : [],
           hasVoted: incoming.totalVotes === 0 ? false : existing.hasVoted,
           userVotes: incoming.secretBallot || incoming.totalVotes === 0 ? [] : existing.userVotes,
         }
       : {
           ...incoming,
           canManage: computeCanManage(incoming),
+          canVote: incoming.restrictedVoting ? false : defaultOpenCanVote,
+          allowedVoterIds: [],
         };
 
     const idx = state.polls.findIndex((p) => p.id === incoming.id);
     if (idx >= 0) state.polls[idx] = merged;
     else state.polls.unshift(merged);
     render();
+
+    if (
+      state.currentUser &&
+      (forceRefreshEligibility ||
+        (incoming.restrictedVoting && (!existing || !existing.restrictedVoting)))
+    ) {
+      refreshSinglePoll(incoming.id);
+    }
   }
 
   function updateSyncBadge(mode, label) {
@@ -372,7 +440,10 @@
     if (!poll) return;
     state.activePollId = pollId;
     state.selectedOptionIds.clear();
-    state.detailTab = poll.closed || (poll.hasVoted && !poll.allowMultipleVotes) ? "results" : "vote";
+    state.detailTab =
+      poll.closed || (poll.hasVoted && !poll.allowMultipleVotes) || isUserDeniedByRestriction(poll)
+        ? "results"
+        : "vote";
     if (updateHash) {
       window.location.hash = `poll/${pollId}`;
     }
@@ -437,7 +508,7 @@
       if (state.filter === "open" && p.closed) return false;
       if (state.filter === "closed" && !p.closed) return false;
       if (q) {
-        const hay = `${p.title} ${p.description} ${p.createdByName || ""} ${p.secretBallot ? "votação secreta secreto sigilo" : ""} ${p.options.map((o) => o.text).join(" ")}`.toLowerCase();
+        const hay = `${p.title} ${p.description} ${p.createdByName || ""} ${p.secretBallot ? "votação secreta secreto sigilo" : ""} ${p.restrictedVoting ? "votação restrita restrito autorizados" : ""} ${p.options.map((o) => o.text).join(" ")}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -473,6 +544,7 @@
               <span class="badge ${poll.closed ? "badge-closed" : "badge-open"}">${poll.closed ? "Encerrada" : "Aberta"}</span>
               <span class="badge badge-mode">${poll.multipleChoice ? "Múltipla escolha" : "Escolha única"}</span>
               ${poll.secretBallot ? secretBadgeHtml("Secreta") : ""}
+              ${poll.restrictedVoting ? restrictedBadgeHtml("Restrita") : ""}
             </div>
             <label class="card-select-checkbox">
               <input type="checkbox" data-select-poll="${escapeHtml(poll.id)}" ${isSelected ? "checked" : ""} aria-label="Selecionar enquete ${escapeHtml(poll.title)}">
@@ -483,6 +555,7 @@
             <span class="badge ${poll.closed ? "badge-closed" : "badge-open"}">${poll.closed ? "Encerrada" : "Aberta"}</span>
             <span class="badge badge-mode">${poll.multipleChoice ? "Múltipla escolha" : "Escolha única"}</span>
             ${poll.secretBallot ? secretBadgeHtml("Votação secreta") : ""}
+            ${poll.restrictedVoting ? restrictedBadgeHtml("Restrita") : ""}
             ${poll.hasVoted ? '<span class="badge badge-voted">Votado</span>' : ""}
           </div>`;
 
@@ -505,7 +578,7 @@
         </div>
         <div class="poll-card-footer">
           <span>${poll.totalVotes.toLocaleString("pt-BR")} ${poll.totalVotes === 1 ? "voto" : "votos"} · ${poll.options.length} opções</span>
-          <span class="card-cta" aria-hidden="true">${state.selectMode ? (isSelected ? "✓ Incluída" : "+ Incluir") : poll.closed || (poll.hasVoted && !poll.allowMultipleVotes) ? "Resultados →" : "Votar →"}</span>
+          <span class="card-cta" aria-hidden="true">${state.selectMode ? (isSelected ? "✓ Incluída" : "+ Incluir") : poll.closed || (poll.hasVoted && !poll.allowMultipleVotes) || isUserDeniedByRestriction(poll) ? "Resultados →" : "Votar →"}</span>
         </div>
       `;
 
@@ -567,6 +640,7 @@
       <span class="badge ${poll.closed ? "badge-closed" : "badge-open"}">${poll.closed ? "Encerrada" : "Aberta para Votação"}</span>
       <span class="badge badge-mode">${poll.multipleChoice ? "Múltipla Escolha" : "Escolha Única"}</span>
       ${poll.secretBallot ? secretBadgeHtml("Votação Secreta") : ""}
+      ${poll.restrictedVoting ? restrictedBadgeHtml(`Restrita (${poll.allowedVoterCount})`) : ""}
       ${poll.allowMultipleVotes ? '<span class="badge badge-mode">Modo Quiosque</span>' : ""}
       ${poll.hasVoted ? '<span class="badge badge-voted">Você Votou</span>' : ""}
     `;
@@ -596,30 +670,50 @@
 
     // Vote Panel
     const isGuest = !state.currentUser;
-    const locked = isGuest || poll.closed || (poll.hasVoted && !poll.allowMultipleVotes);
+    const deniedByRestriction = isUserDeniedByRestriction(poll);
+    const locked = isGuest || poll.closed || deniedByRestriction || (poll.hasVoted && !poll.allowMultipleVotes);
 
     el.votedBanner.innerHTML = "";
     if (poll.closed) {
       el.votedBanner.className = "info-banner is-closed";
       el.votedBanner.textContent = "Esta enquete está encerrada. A votação foi desativada, mas você ainda pode consultar os resultados finais.";
     } else if (isGuest) {
-      el.votedBanner.className = poll.secretBallot ? "info-banner is-secret" : "info-banner";
-      const guestMsg = poll.secretBallot
-        ? "Esta é uma votação secreta: sua escolha não será associada à sua conta. Faça login apenas para validar sua participação."
-        : "Faça login para registrar seu voto autenticado nesta enquete.";
+      el.votedBanner.className = poll.secretBallot
+        ? "info-banner is-secret"
+        : poll.restrictedVoting
+        ? "info-banner is-restricted"
+        : "info-banner";
+      let guestMsg = "Faça login para registrar seu voto autenticado nesta enquete.";
+      if (poll.secretBallot && poll.restrictedVoting) {
+        guestMsg = "Esta é uma votação secreta e restrita a usuários selecionados. Faça login para verificar se você está autorizado(a) a participar.";
+      } else if (poll.secretBallot) {
+        guestMsg = "Esta é uma votação secreta: sua escolha não será associada à sua conta. Faça login apenas para validar sua participação.";
+      } else if (poll.restrictedVoting) {
+        guestMsg = "Esta enquete é restrita a usuários selecionados. Faça login para verificar se sua conta está autorizada a votar.";
+      }
+      const guestIcon = poll.secretBallot ? LOCK_ICON_SVG : poll.restrictedVoting ? USERS_ICON_SVG : "";
       el.votedBanner.innerHTML = `
-        <span class="info-banner-copy">${poll.secretBallot ? LOCK_ICON_SVG : ""}<span>${escapeHtml(guestMsg)}</span></span>
+        <span class="info-banner-copy">${guestIcon}<span>${escapeHtml(guestMsg)}</span></span>
         <button type="button" class="btn btn-primary btn-sm" id="inline-login-btn">Entrar para Votar</button>
       `;
       el.votedBanner.querySelector("#inline-login-btn")?.addEventListener("click", () => openAuthModal("login"));
+    } else if (deniedByRestriction) {
+      el.votedBanner.className = "info-banner is-denied";
+      el.votedBanner.innerHTML = `<span class="info-banner-copy">${USERS_ICON_SVG}<span>Você não está na lista de usuários autorizados a votar nesta enquete. Você pode acompanhar os resultados normalmente.</span></span>`;
     } else if (poll.hasVoted && !poll.allowMultipleVotes) {
       el.votedBanner.className = poll.secretBallot ? "info-banner is-secret" : "info-banner";
       el.votedBanner.innerHTML = poll.secretBallot
         ? `<span class="info-banner-copy">${LOCK_ICON_SVG}<span>Seu voto secreto foi computado! Para preservar o sigilo, sua escolha não fica associada à sua conta.</span></span>`
         : "Seu voto foi registrado na sua conta! Obrigado por participar.";
+    } else if (poll.secretBallot && poll.restrictedVoting) {
+      el.votedBanner.className = "info-banner is-secret";
+      el.votedBanner.innerHTML = `<span class="info-banner-copy">${LOCK_ICON_SVG}<span>Votação secreta e restrita: sua conta está autorizada a participar e sua escolha não será associada ao seu usuário.</span></span>`;
     } else if (poll.secretBallot) {
       el.votedBanner.className = "info-banner is-secret";
       el.votedBanner.innerHTML = `<span class="info-banner-copy">${LOCK_ICON_SVG}<span>Votação secreta ativa: os votos dados não são associados aos votantes. Registramos apenas que você participou.</span></span>`;
+    } else if (poll.restrictedVoting) {
+      el.votedBanner.className = "info-banner is-restricted";
+      el.votedBanner.innerHTML = `<span class="info-banner-copy">${USERS_ICON_SVG}<span>Votação restrita: sua conta está autorizada a votar nesta enquete.</span></span>`;
     } else {
       el.votedBanner.className = "info-banner hidden";
     }
@@ -669,6 +763,8 @@
       ? "Votação Encerrada"
       : isGuest
       ? "Entre para Votar"
+      : deniedByRestriction
+      ? "Votação Restrita"
       : poll.hasVoted && !poll.allowMultipleVotes
       ? "Voto Registrado"
       : "Enviar Voto";
@@ -716,7 +812,12 @@
       lbl.classList.toggle("is-selected", Boolean(inp && inp.checked));
     });
     const poll = state.polls.find((p) => p.id === state.activePollId);
-    const locked = !state.currentUser || !poll || poll.closed || (poll.hasVoted && !poll.allowMultipleVotes);
+    const locked =
+      !state.currentUser ||
+      !poll ||
+      poll.closed ||
+      isUserDeniedByRestriction(poll) ||
+      (poll.hasVoted && !poll.allowMultipleVotes);
     el.submitVoteBtn.disabled = locked || state.selectedOptionIds.size === 0;
   }
 
@@ -817,6 +918,7 @@
     closeChangePasswordModal(true);
     closeUsersModal();
     closeCreateModal();
+    closePollVotersModal();
     await refreshSessionAndPolls().catch(() => render());
     showToast("Você saiu da sua conta.");
   }
@@ -1249,24 +1351,193 @@
     }
   }
 
+  // Selectable Users & Voter Picker
+  async function loadSelectableUsers() {
+    try {
+      const res = await apiRequest("/api/users/selectable");
+      state.selectableUsers = res.users || [];
+    } catch (err) {
+      showToast(err.message || "Não foi possível carregar a lista de usuários.", true);
+      state.selectableUsers = [];
+    }
+  }
+
+  function renderVoterPicker(listEl, countEl, searchInput, selectedSet) {
+    const q = (searchInput.value || "").trim().toLowerCase();
+    const visibleUsers = state.selectableUsers.filter((u) => {
+      if (!u.active && !selectedSet.has(u.id)) return false;
+      if (!q) return true;
+      return `${u.name} ${u.username}`.toLowerCase().includes(q);
+    });
+
+    const totalSelected = selectedSet.size;
+    countEl.textContent = totalSelected === 1 ? "1 selecionado" : `${totalSelected} selecionados`;
+
+    listEl.innerHTML = "";
+    if (visibleUsers.length === 0) {
+      listEl.innerHTML = '<div class="voters-picker-empty">Nenhum usuário encontrado.</div>';
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    for (const u of visibleUsers) {
+      const checked = selectedSet.has(u.id);
+      const meta = ROLE_META[u.role] || ROLE_META.VOTER;
+
+      const label = document.createElement("label");
+      label.className = `voter-picker-item${checked ? " is-checked" : ""}`;
+
+      const left = document.createElement("span");
+      left.className = "voter-picker-left";
+
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = checked;
+      cb.addEventListener("change", () => {
+        if (cb.checked) selectedSet.add(u.id);
+        else selectedSet.delete(u.id);
+        label.classList.toggle("is-checked", cb.checked);
+        const c = selectedSet.size;
+        countEl.textContent = c === 1 ? "1 selecionado" : `${c} selecionados`;
+      });
+
+      const textWrap = document.createElement("span");
+      textWrap.className = "voter-picker-text";
+      textWrap.innerHTML = `
+        <span class="voter-picker-name">${escapeHtml(u.name)}${u.active ? "" : " (Inativo)"}</span>
+        <span class="voter-picker-handle">@${escapeHtml(u.username)}</span>
+      `;
+
+      left.appendChild(cb);
+      left.appendChild(textWrap);
+
+      const badge = document.createElement("span");
+      badge.className = `role-badge ${meta.cls}`;
+      badge.textContent = meta.label;
+
+      label.appendChild(left);
+      label.appendChild(badge);
+      frag.appendChild(label);
+    }
+    listEl.appendChild(frag);
+  }
+
+  function applyQuickVoterSelection(mode, selectedSet, renderFn) {
+    selectedSet.clear();
+    if (mode === "all") {
+      state.selectableUsers.filter((u) => u.active).forEach((u) => selectedSet.add(u.id));
+    } else if (mode === "voters") {
+      state.selectableUsers
+        .filter((u) => u.active && u.role === "VOTER")
+        .forEach((u) => selectedSet.add(u.id));
+    }
+    renderFn();
+  }
+
+  function renderCreateVotersPicker() {
+    renderVoterPicker(
+      el.createVotersList,
+      el.createVotersCount,
+      el.createVotersSearch,
+      state.createAllowedVoterIds
+    );
+  }
+
+  function renderEditVotersPicker() {
+    renderVoterPicker(
+      el.editVotersList,
+      el.editVotersCount,
+      el.editVotersSearch,
+      state.editAllowedVoterIds
+    );
+  }
+
   // Create Poll Modal
-  function openCreateModal() {
+  async function openCreateModal() {
     if (!canCreatePoll()) {
       showToast("Apenas administradores e moderadores podem criar enquetes.", true);
       return;
     }
     el.createPollForm.reset();
     el.createFormError.classList.add("hidden");
+    state.createAllowedVoterIds.clear();
+    el.createVotersSearch.value = "";
+    el.createVotersSection.classList.add("hidden");
     el.createOptionsList.innerHTML = "";
     addOptionInput("Opção 1");
     addOptionInput("Opção 2");
     addOptionInput("Opção 3");
     el.createModal.classList.remove("hidden");
     setTimeout(() => el.pollTitleInput.focus(), 20);
+    await loadSelectableUsers();
+    renderCreateVotersPicker();
   }
 
   function closeCreateModal() {
     el.createModal.classList.add("hidden");
+  }
+
+  // Manage Poll Voters Modal
+  async function openPollVotersModal() {
+    const poll = state.polls.find((p) => p.id === state.activePollId);
+    if (!poll || !(poll.canManage || computeCanManage(poll))) return;
+
+    el.pollVotersModalSubtitle.textContent = poll.title;
+    el.pollVotersError.classList.add("hidden");
+    el.editVotersSearch.value = "";
+    el.editRestrictedVoting.checked = Boolean(poll.restrictedVoting);
+    state.editAllowedVoterIds = new Set(poll.allowedVoterIds || []);
+    el.editVotersSection.classList.toggle("hidden", !el.editRestrictedVoting.checked);
+    el.editVotersList.innerHTML = '<div class="voters-picker-empty">Carregando usuários…</div>';
+    el.pollVotersModal.classList.remove("hidden");
+
+    await loadSelectableUsers();
+    renderEditVotersPicker();
+  }
+
+  function closePollVotersModal() {
+    el.pollVotersModal.classList.add("hidden");
+  }
+
+  async function handlePollVotersSubmit(e) {
+    e.preventDefault();
+    const poll = state.polls.find((p) => p.id === state.activePollId);
+    if (!poll) return;
+
+    const restrictedVoting = el.editRestrictedVoting.checked;
+    const allowedVoterIds = Array.from(state.editAllowedVoterIds);
+    if (restrictedVoting && allowedVoterIds.length === 0) {
+      el.pollVotersError.textContent = "Selecione pelo menos 1 usuário autorizado para a votação restrita.";
+      el.pollVotersError.classList.remove("hidden");
+      return;
+    }
+
+    el.pollVotersError.classList.add("hidden");
+    el.savePollVotersBtn.disabled = true;
+    try {
+      const updated = await apiRequest(`/api/polls/${encodeURIComponent(poll.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          action: "update_voters",
+          restrictedVoting,
+          allowedVoterIds: restrictedVoting ? allowedVoterIds : [],
+        }),
+      });
+      const idx = state.polls.findIndex((p) => p.id === updated.id);
+      if (idx >= 0) state.polls[idx] = updated;
+      closePollVotersModal();
+      render();
+      showToast(
+        updated.restrictedVoting
+          ? `Votação restrita salva (${updated.allowedVoterCount} usuário(s) autorizado(s)).`
+          : "Restrição removida: qualquer usuário autenticado pode votar."
+      );
+    } catch (err) {
+      el.pollVotersError.textContent = err.message || "Falha ao atualizar permissões de voto.";
+      el.pollVotersError.classList.remove("hidden");
+    } finally {
+      el.savePollVotersBtn.disabled = false;
+    }
   }
 
   function addOptionInput(placeholderText = "") {
@@ -1341,6 +1612,12 @@
       showCreateError("Informe pelo menos 2 opções de resposta.");
       return;
     }
+    const restrictedVoting = el.optRestrictedVoting.checked;
+    const allowedVoterIds = Array.from(state.createAllowedVoterIds);
+    if (restrictedVoting && allowedVoterIds.length === 0) {
+      showCreateError("Selecione pelo menos 1 usuário autorizado para a votação restrita.");
+      return;
+    }
 
     el.createFormError.classList.add("hidden");
     el.submitCreateBtn.disabled = true;
@@ -1355,9 +1632,14 @@
           multipleChoice: el.optMultipleChoice.checked,
           allowMultipleVotes: el.optAllowRevote.checked,
           secretBallot: el.optSecretBallot.checked,
+          restrictedVoting,
+          allowedVoterIds: restrictedVoting ? allowedVoterIds : [],
         }),
       });
-      if (!state.polls.some((p) => p.id === created.id)) {
+      const existingIdx = state.polls.findIndex((p) => p.id === created.id);
+      if (existingIdx >= 0) {
+        state.polls[existingIdx] = created;
+      } else {
         state.polls.unshift(created);
       }
       closeCreateModal();
@@ -1506,11 +1788,12 @@
             <span>ID: <strong>${escapeHtml(p.id)}</strong></span>
             <span>Criada por: <strong>${escapeHtml(p.createdByName)}</strong></span>
             <span>Data de criação: <strong>${formatDateTime(p.createdAt)}</strong></span>
-            <span>Modo: <strong>${p.multipleChoice ? "Múltipla escolha" : "Escolha única"}${p.secretBallot ? " · Votação secreta" : ""}${p.allowMultipleVotes ? " · Quiosque" : ""}</strong></span>
+            <span>Modo: <strong>${p.multipleChoice ? "Múltipla escolha" : "Escolha única"}${p.secretBallot ? " · Votação secreta" : ""}${p.restrictedVoting ? ` · Restrita (${p.allowedVoterCount} autorizados)` : ""}${p.allowMultipleVotes ? " · Quiosque" : ""}</strong></span>
           </div>
         </div>
         <div class="badge-row">
           ${p.secretBallot ? secretBadgeHtml("Votação secreta") : ""}
+          ${p.restrictedVoting ? restrictedBadgeHtml(`Restrita (${p.allowedVoterCount})`) : ""}
           <span class="badge ${p.closed ? "badge-closed" : "badge-open"}">${p.closed ? "Encerrada" : "Aberta"}</span>
         </div>
       </div>
@@ -1524,7 +1807,13 @@
         <div class="report-kpi">
           <span class="report-kpi-label">Votantes Autenticados</span>
           <span class="report-kpi-value">${p.voterCount.toLocaleString("pt-BR")}</span>
-          <span class="report-kpi-sub">${p.secretBallot ? "Participação sem vínculo com o voto" : "Registros vinculados à conta"}</span>
+          <span class="report-kpi-sub">${
+            p.restrictedVoting
+              ? `de ${p.allowedVoterCount.toLocaleString("pt-BR")} autorizado(s) (${p.allowedVoterCount > 0 ? formatPtNumber((p.voterCount * 100) / p.allowedVoterCount) : "0,0"}%)`
+              : p.secretBallot
+              ? "Participação sem vínculo com o voto"
+              : "Registros vinculados à conta"
+          }</span>
         </div>
         <div class="report-kpi">
           <span class="report-kpi-label">${p.closed ? "Opção Vencedora" : "Na Liderança"}</span>
@@ -1539,6 +1828,7 @@
       </div>
 
       ${renderPollBreakdownSectionHtml(p, false)}
+      ${renderPollAllowedVotersSectionHtml(p)}
       ${renderPollAuditSectionHtml(p)}
     `;
   }
@@ -1564,7 +1854,7 @@
           <tr>
             <td><strong>${escapeHtml(p.title)}</strong></td>
             <td><span class="badge ${p.closed ? "badge-closed" : "badge-open"}">${p.closed ? "Encerrada" : "Aberta"}</span></td>
-            <td>${p.multipleChoice ? "Múltipla" : "Única"}${p.secretBallot ? " · Secreta" : ""}</td>
+            <td>${p.multipleChoice ? "Múltipla" : "Única"}${p.secretBallot ? " · Secreta" : ""}${p.restrictedVoting ? " · Restrita" : ""}</td>
             <td>${escapeHtml(p.createdByName)}</td>
             <td class="num"><strong>${p.totalVotes.toLocaleString("pt-BR")}</strong></td>
             <td class="num">${p.voterCount.toLocaleString("pt-BR")}</td>
@@ -1673,6 +1963,7 @@
               <span>•</span>
               <span>${p.multipleChoice ? "Múltipla escolha" : "Escolha única"}</span>
               ${p.secretBallot ? "<span>•</span><span>Votação secreta</span>" : ""}
+              ${p.restrictedVoting ? `<span>•</span><span>Restrita (${p.allowedVoterCount} autorizados)</span>` : ""}
               <span>•</span>
               <span>Por ${escapeHtml(p.createdByName)}</span>
               <span>•</span>
@@ -1681,6 +1972,7 @@
           </div>
           <div class="badge-row">
             ${p.secretBallot ? secretBadgeHtml("Secreta") : ""}
+            ${p.restrictedVoting ? restrictedBadgeHtml("Restrita") : ""}
             <span class="badge ${p.closed ? "badge-closed" : "badge-open"}">${p.closed ? "Encerrada" : "Aberta"}</span>
           </div>
         </div>`
@@ -1704,6 +1996,26 @@
             <tbody>${rows}</tbody>
           </table>
         </div>
+      </div>
+    `;
+  }
+
+  function renderPollAllowedVotersSectionHtml(p) {
+    if (!p.includeAllowedVoters || !p.restrictedVoting) return "";
+    const list = p.allowedVoters || [];
+    const chips = list
+      .map((u) => {
+        const meta = ROLE_META[u.role] || ROLE_META.VOTER;
+        return `<span class="allowed-voter-chip"><span>${escapeHtml(u.name)}</span><span class="user-row-handle">@${escapeHtml(u.username)}</span><span class="role-badge ${meta.cls}">${meta.label}</span></span>`;
+      })
+      .join("");
+    return `
+      <div class="report-section">
+        <div class="report-section-head">
+          <h4>Votantes Autorizados (${list.length})</h4>
+          <span class="badge badge-mode">Visível apenas para gestores</span>
+        </div>
+        ${list.length > 0 ? `<div class="allowed-voters-chips">${chips}</div>` : '<p class="confirm-text" style="margin:0">Nenhum usuário autorizado atualmente.</p>'}
       </div>
     `;
   }
@@ -1773,7 +2085,7 @@
     const { mode, scope, data } = state.activeReport;
     const pollsList = mode === "single" ? [data.poll] : data.polls;
     const rows = [
-      ["ID Enquete", "Enquete", "Status", "Tipo", "Votação Secreta", "Criador", "Posição", "Opção", "Votos", "Porcentagem", "Total Enquete", "Votantes Autenticados"],
+      ["ID Enquete", "Enquete", "Status", "Tipo", "Votação Secreta", "Votação Restrita", "Votantes Autorizados", "Criador", "Posição", "Opção", "Votos", "Porcentagem", "Total Enquete", "Votantes Autenticados"],
     ];
     for (const p of pollsList) {
       for (const opt of p.options) {
@@ -1783,6 +2095,8 @@
           p.closed ? "Encerrada" : "Aberta",
           p.multipleChoice ? "Múltipla escolha" : "Escolha única",
           p.secretBallot ? "Sim" : "Não",
+          p.restrictedVoting ? "Sim" : "Não",
+          p.restrictedVoting ? String(p.allowedVoterCount) : "Todos",
           p.createdByName,
           String(opt.rank),
           opt.text,
@@ -1954,9 +2268,48 @@
     el.closeCreateModal.addEventListener("click", closeCreateModal);
     el.cancelCreateBtn.addEventListener("click", closeCreateModal);
     el.addOptionBtn.addEventListener("click", () => addOptionInput());
+    el.optRestrictedVoting.addEventListener("change", () => {
+      const enabled = el.optRestrictedVoting.checked;
+      el.createVotersSection.classList.toggle("hidden", !enabled);
+      if (enabled) renderCreateVotersPicker();
+    });
+    el.createVotersSearch.addEventListener("input", renderCreateVotersPicker);
+    el.createVotersAll.addEventListener("click", () =>
+      applyQuickVoterSelection("all", state.createAllowedVoterIds, renderCreateVotersPicker)
+    );
+    el.createVotersOnly.addEventListener("click", () =>
+      applyQuickVoterSelection("voters", state.createAllowedVoterIds, renderCreateVotersPicker)
+    );
+    el.createVotersClear.addEventListener("click", () =>
+      applyQuickVoterSelection("clear", state.createAllowedVoterIds, renderCreateVotersPicker)
+    );
     el.createPollForm.addEventListener("submit", handleCreateSubmit);
     el.createModal.addEventListener("click", (e) => {
       if (e.target === el.createModal) closeCreateModal();
+    });
+
+    // Manage Poll Voters
+    el.manageVotersBtn.addEventListener("click", openPollVotersModal);
+    el.closePollVotersModal.addEventListener("click", closePollVotersModal);
+    el.cancelPollVotersBtn.addEventListener("click", closePollVotersModal);
+    el.editRestrictedVoting.addEventListener("change", () => {
+      const enabled = el.editRestrictedVoting.checked;
+      el.editVotersSection.classList.toggle("hidden", !enabled);
+      if (enabled) renderEditVotersPicker();
+    });
+    el.editVotersSearch.addEventListener("input", renderEditVotersPicker);
+    el.editVotersAll.addEventListener("click", () =>
+      applyQuickVoterSelection("all", state.editAllowedVoterIds, renderEditVotersPicker)
+    );
+    el.editVotersOnly.addEventListener("click", () =>
+      applyQuickVoterSelection("voters", state.editAllowedVoterIds, renderEditVotersPicker)
+    );
+    el.editVotersClear.addEventListener("click", () =>
+      applyQuickVoterSelection("clear", state.editAllowedVoterIds, renderEditVotersPicker)
+    );
+    el.pollVotersForm.addEventListener("submit", handlePollVotersSubmit);
+    el.pollVotersModal.addEventListener("click", (e) => {
+      if (e.target === el.pollVotersModal) closePollVotersModal();
     });
 
     // Confirm
@@ -1977,6 +2330,7 @@
         else if (!el.changePassModal.classList.contains("hidden")) closeChangePasswordModal(false);
         else if (!el.resetPassModal.classList.contains("hidden")) closeResetPassModal();
         else if (!el.usersModal.classList.contains("hidden")) closeUsersModal();
+        else if (!el.pollVotersModal.classList.contains("hidden")) closePollVotersModal();
         else if (!el.createModal.classList.contains("hidden")) closeCreateModal();
         else if (!el.authModal.classList.contains("hidden")) closeAuthModal();
       }
