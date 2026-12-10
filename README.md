@@ -5,7 +5,7 @@ Aplicativo web completo de votação online em português do Brasil (`pt-BR`), c
 ## Funcionalidades
 
 - **Enquetes e Votação ao Vivo**:
-  - Criação de enquetes com 2 a 12 opções, escolha única ou múltipla escolha, **Votação Secreta** (votos desvinculados dos votantes), **Votação Restrita** (seleção dos usuários autorizados a votar, editável a qualquer momento pelos gestores) e Modo Quiosque/Demonstração.
+  - Criação de enquetes com 2 a 12 opções, escolha única ou múltipla escolha, **Votação Secreta** (votos desvinculados dos votantes), **Votação Restrita** (seleção dos usuários autorizados a votar), **Enquete Privada** (visível somente para os usuários escolhidos, moderadores e administradores, incluindo filtragem em tempo real no SSE e nos relatórios) e Modo Quiosque/Demonstração.
   - Resultados ao vivo em tempo real via SSE (`/api/events`) com barras proporcionais, destaque de liderança/empate e links diretos compartilháveis (`#poll/<id>`).
   - Busca, filtro por status (`Todas`, `Abertas`, `Encerradas`) e Modo Claro / Modo Escuro.
 - **Usuários com Senha e Permissões de Acesso (RBAC)**:

@@ -51,7 +51,17 @@ public class VotingServer {
     private final Map<String, Poll> polls = new LinkedHashMap<>();
     private final Map<String, User> users = new LinkedHashMap<>();
     private final Map<String, Session> sessions = new ConcurrentHashMap<>();
-    private final List<OutputStream> sseClients = new CopyOnWriteArrayList<>();
+    private final List<SseClient> sseClients = new CopyOnWriteArrayList<>();
+
+    static class SseClient {
+        final OutputStream out;
+        final String sessionToken;
+
+        SseClient(OutputStream out, String sessionToken) {
+            this.out = out;
+            this.sessionToken = sessionToken;
+        }
+    }
 
     enum Role {
         ADMIN,
@@ -111,6 +121,7 @@ public class VotingServer {
         boolean allowMultipleVotes;
         boolean secretBallot;
         boolean restrictedVoting;
+        boolean privatePoll;
         boolean closed;
         long createdAt;
         String createdBy;     // userId do criador
@@ -196,7 +207,10 @@ public class VotingServer {
     // =========================================================================
 
     private User getAuthenticatedUser(HttpExchange ex) {
-        String token = extractSessionToken(ex);
+        return resolveUserByToken(extractSessionToken(ex));
+    }
+
+    private User resolveUserByToken(String token) {
         if (token == null || token.isEmpty()) return null;
         Session session = sessions.get(token);
         if (session == null) return null;
@@ -290,8 +304,18 @@ public class VotingServer {
         return user != null && user.active && !user.mustChangePassword && user.role == Role.ADMIN;
     }
 
+    private boolean canViewPoll(User user, Poll poll) {
+        if (poll == null) return false;
+        if (!poll.privatePoll) return true;
+        if (user == null || !user.active || user.mustChangePassword) return false;
+        if (user.role == Role.ADMIN || user.role == Role.MODERATOR) return true;
+        if (user.id.equals(poll.createdBy)) return true;
+        return poll.allowedVoterIds.contains(user.id);
+    }
+
     private boolean canUserVoteInPoll(User user, Poll poll) {
         if (user == null || !user.active || user.mustChangePassword || poll == null) return false;
+        if (!canViewPoll(user, poll)) return false;
         if (!poll.restrictedVoting) return true;
         return poll.allowedVoterIds.contains(user.id);
     }
@@ -679,6 +703,7 @@ public class VotingServer {
             target.mustChangePassword = getBoolean(data, "mustChangePassword", target.mustChangePassword);
         }
 
+        Role previousRole = target.role;
         target.role = nextRole;
         target.active = nextActive;
         if (!target.active) {
@@ -686,6 +711,13 @@ public class VotingServer {
         }
 
         saveUsers();
+        if (previousRole != nextRole) {
+            for (Poll p : polls.values()) {
+                if (p.privatePoll) {
+                    notifyUserPrivateVisibilityChange(target, p);
+                }
+            }
+        }
         sendJson(ex, 200, userToJson(target));
     }
 
@@ -710,7 +742,7 @@ public class VotingServer {
         for (Poll poll : polls.values()) {
             if (poll.allowedVoterIds.remove(targetId)) {
                 pollsChanged = true;
-                broadcastEvent("poll_voters_updated", pollToJson(poll, null));
+                broadcastPollEvent("poll_voters_updated", poll);
             }
         }
         if (pollsChanged) {
@@ -853,7 +885,8 @@ public class VotingServer {
         ex.sendResponseHeaders(200, 0);
 
         OutputStream os = ex.getResponseBody();
-        sseClients.add(os);
+        SseClient client = new SseClient(os, extractSessionToken(ex));
+        sseClients.add(client);
         try {
             os.write("event: connected\ndata: {\"status\":\"connected\"}\n\n".getBytes(StandardCharsets.UTF_8));
             os.flush();
@@ -862,7 +895,7 @@ public class VotingServer {
             }
         } catch (Exception ignored) {
         } finally {
-            sseClients.remove(os);
+            sseClients.remove(client);
             try {
                 os.close();
             } catch (IOException ignored) {}
@@ -871,29 +904,72 @@ public class VotingServer {
 
     private void sendHeartbeat() {
         byte[] ping = ": ping\n\n".getBytes(StandardCharsets.UTF_8);
-        for (OutputStream os : sseClients) {
-            try {
-                synchronized (os) {
-                    os.write(ping);
-                    os.flush();
-                }
-            } catch (IOException e) {
-                sseClients.remove(os);
+        for (SseClient client : sseClients) {
+            writeSseBytes(client, ping);
+        }
+    }
+
+    private void writeSseBytes(SseClient client, byte[] bytes) {
+        try {
+            synchronized (client.out) {
+                client.out.write(bytes);
+                client.out.flush();
+            }
+        } catch (IOException e) {
+            sseClients.remove(client);
+        }
+    }
+
+    private void broadcastPollEvent(String eventName, Poll poll) {
+        String payload = "event: " + eventName + "\ndata: " + pollToJson(poll, null) + "\n\n";
+        byte[] bytes = payload.getBytes(StandardCharsets.UTF_8);
+        for (SseClient client : sseClients) {
+            User clientUser = resolveUserByToken(client.sessionToken);
+            if (canViewPoll(clientUser, poll)) {
+                writeSseBytes(client, bytes);
             }
         }
     }
 
-    private void broadcastEvent(String eventName, String jsonData) {
-        String payload = "event: " + eventName + "\ndata: " + jsonData + "\n\n";
+    private void broadcastPollDeleted(Poll poll) {
+        String payload = "event: poll_deleted\ndata: {\"id\":" + Json.quote(poll.id) + "}\n\n";
         byte[] bytes = payload.getBytes(StandardCharsets.UTF_8);
-        for (OutputStream os : sseClients) {
-            try {
-                synchronized (os) {
-                    os.write(bytes);
-                    os.flush();
+        for (SseClient client : sseClients) {
+            User clientUser = resolveUserByToken(client.sessionToken);
+            if (canViewPoll(clientUser, poll)) {
+                writeSseBytes(client, bytes);
+            }
+        }
+    }
+
+    private void broadcastPollAccessUpdate(Poll poll, boolean wasPrivate, Set<String> previousAllowedVoterIds) {
+        byte[] updateBytes = ("event: poll_voters_updated\ndata: " + pollToJson(poll, null) + "\n\n")
+                .getBytes(StandardCharsets.UTF_8);
+        byte[] removeBytes = ("event: poll_deleted\ndata: {\"id\":" + Json.quote(poll.id) + "}\n\n")
+                .getBytes(StandardCharsets.UTF_8);
+        for (SseClient client : sseClients) {
+            User clientUser = resolveUserByToken(client.sessionToken);
+            if (canViewPoll(clientUser, poll)) {
+                writeSseBytes(client, updateBytes);
+            } else {
+                boolean couldViewBefore = !wasPrivate
+                        || (clientUser != null && previousAllowedVoterIds.contains(clientUser.id));
+                if (couldViewBefore) {
+                    writeSseBytes(client, removeBytes);
                 }
-            } catch (IOException e) {
-                sseClients.remove(os);
+            }
+        }
+    }
+
+    private void notifyUserPrivateVisibilityChange(User target, Poll poll) {
+        byte[] updateBytes = ("event: poll_voters_updated\ndata: " + pollToJson(poll, null) + "\n\n")
+                .getBytes(StandardCharsets.UTF_8);
+        byte[] removeBytes = ("event: poll_deleted\ndata: {\"id\":" + Json.quote(poll.id) + "}\n\n")
+                .getBytes(StandardCharsets.UTF_8);
+        for (SseClient client : sseClients) {
+            User clientUser = resolveUserByToken(client.sessionToken);
+            if (clientUser != null && target.id.equals(clientUser.id)) {
+                writeSseBytes(client, canViewPoll(clientUser, poll) ? updateBytes : removeBytes);
             }
         }
     }
@@ -968,7 +1044,12 @@ public class VotingServer {
     }
 
     private synchronized void handleListPolls(HttpExchange ex, User currentUser) throws IOException {
-        List<Poll> list = new ArrayList<>(polls.values());
+        List<Poll> list = new ArrayList<>();
+        for (Poll p : polls.values()) {
+            if (canViewPoll(currentUser, p)) {
+                list.add(p);
+            }
+        }
         list.sort((a, b) -> Long.compare(b.createdAt, a.createdAt));
 
         StringBuilder sb = new StringBuilder();
@@ -983,7 +1064,7 @@ public class VotingServer {
 
     private synchronized void handleGetPoll(HttpExchange ex, String pollId, User currentUser) throws IOException {
         Poll poll = polls.get(pollId);
-        if (poll == null) {
+        if (poll == null || !canViewPoll(currentUser, poll)) {
             sendError(ex, 404, "Enquete n\u00e3o encontrada");
             return;
         }
@@ -1027,7 +1108,7 @@ public class VotingServer {
             return;
         }
         Poll poll = polls.get(pollId);
-        if (poll == null) {
+        if (poll == null || !canViewPoll(currentUser, poll)) {
             sendError(ex, 404, "Enquete n\u00e3o encontrada");
             return;
         }
@@ -1062,13 +1143,15 @@ public class VotingServer {
         String scope;
         if (requestedIds.isEmpty()) {
             scope = "all";
-            targetPolls.addAll(polls.values());
+            for (Poll p : polls.values()) {
+                if (canViewPoll(currentUser, p)) targetPolls.add(p);
+            }
             targetPolls.sort((a, b) -> Long.compare(b.createdAt, a.createdAt));
         } else {
             scope = "selected";
             for (String id : requestedIds) {
                 Poll p = polls.get(id);
-                if (p != null) targetPolls.add(p);
+                if (p != null && canViewPoll(currentUser, p)) targetPolls.add(p);
             }
             if (targetPolls.isEmpty()) {
                 sendError(ex, 404, "Nenhuma das enquetes selecionadas foi encontrada");
@@ -1143,7 +1226,7 @@ public class VotingServer {
 
         boolean canManage = canManagePoll(currentUser, poll);
         boolean includeAudit = !poll.secretBallot && canManage;
-        boolean includeAllowedVoters = poll.restrictedVoting && canManage;
+        boolean includeAllowedVoters = (poll.restrictedVoting || poll.privatePoll) && canManage;
         Map<String, String> optNames = new LinkedHashMap<>();
         for (Option o : poll.options) optNames.put(o.id, o.text);
 
@@ -1157,7 +1240,8 @@ public class VotingServer {
         sb.append("\"allowMultipleVotes\":").append(poll.allowMultipleVotes).append(',');
         sb.append("\"secretBallot\":").append(poll.secretBallot).append(',');
         sb.append("\"restrictedVoting\":").append(poll.restrictedVoting).append(',');
-        sb.append("\"allowedVoterCount\":").append(poll.restrictedVoting ? poll.allowedVoterIds.size() : 0).append(',');
+        sb.append("\"privatePoll\":").append(poll.privatePoll).append(',');
+        sb.append("\"allowedVoterCount\":").append((poll.restrictedVoting || poll.privatePoll) ? poll.allowedVoterIds.size() : 0).append(',');
         sb.append("\"createdAt\":").append(poll.createdAt).append(',');
         sb.append("\"createdByName\":").append(Json.quote(poll.createdByName == null ? "Administrador" : poll.createdByName)).append(',');
         sb.append("\"totalVotes\":").append(totalVotes).append(',');
@@ -1262,6 +1346,7 @@ public class VotingServer {
         boolean allowMultipleVotes = getBoolean(data, "allowMultipleVotes", false);
         boolean secretBallot = getBoolean(data, "secretBallot", false);
         boolean restrictedVoting = getBoolean(data, "restrictedVoting", false);
+        boolean privatePoll = getBoolean(data, "privatePoll", false);
         Set<String> allowedVoterIds = extractValidUserIds(data.get("allowedVoterIds"));
         if (restrictedVoting && allowedVoterIds.isEmpty()) {
             sendError(ex, 400, "Selecione pelo menos um usu\u00e1rio autorizado para a vota\u00e7\u00e3o restrita");
@@ -1307,7 +1392,8 @@ public class VotingServer {
         poll.allowMultipleVotes = allowMultipleVotes;
         poll.secretBallot = secretBallot;
         poll.restrictedVoting = restrictedVoting;
-        if (restrictedVoting) {
+        poll.privatePoll = privatePoll;
+        if (restrictedVoting || privatePoll) {
             poll.allowedVoterIds.addAll(allowedVoterIds);
         }
         poll.closed = false;
@@ -1323,7 +1409,7 @@ public class VotingServer {
         polls.put(poll.id, poll);
         savePolls();
 
-        broadcastEvent("poll_created", pollToJson(poll, null));
+        broadcastPollEvent("poll_created", poll);
         sendJson(ex, 201, pollToJson(poll, currentUser));
     }
 
@@ -1338,7 +1424,7 @@ public class VotingServer {
             return;
         }
         Poll poll = polls.get(pollId);
-        if (poll == null) {
+        if (poll == null || !canViewPoll(currentUser, poll)) {
             sendError(ex, 404, "Enquete n\u00e3o encontrada");
             return;
         }
@@ -1414,7 +1500,7 @@ public class VotingServer {
         }
         savePolls();
 
-        broadcastEvent("poll_updated", pollToJson(poll, null));
+        broadcastPollEvent("poll_updated", poll);
         sendJson(ex, 200, pollToJson(poll, currentUser));
     }
 
@@ -1447,7 +1533,10 @@ public class VotingServer {
         Map<String, Object> data = (Map<String, Object>) parsed;
         String action = getString(data, "action", "");
 
-        boolean votersUpdated = false;
+        boolean accessUpdated = false;
+        boolean wasPrivate = poll.privatePoll;
+        Set<String> prevAllowed = new TreeSet<>(poll.allowedVoterIds);
+
         if ("toggle_close".equals(action)) {
             poll.closed = !poll.closed;
         } else if ("reset".equals(action)) {
@@ -1458,17 +1547,19 @@ public class VotingServer {
             poll.secretVoters.clear();
         } else if ("update_voters".equals(action)) {
             boolean nextRestricted = getBoolean(data, "restrictedVoting", poll.restrictedVoting);
+            boolean nextPrivate = getBoolean(data, "privatePoll", poll.privatePoll);
             Set<String> nextAllowed = extractValidUserIds(data.get("allowedVoterIds"));
             if (nextRestricted && nextAllowed.isEmpty()) {
                 sendError(ex, 400, "Selecione pelo menos um usu\u00e1rio autorizado para a vota\u00e7\u00e3o restrita");
                 return;
             }
             poll.restrictedVoting = nextRestricted;
+            poll.privatePoll = nextPrivate;
             poll.allowedVoterIds.clear();
-            if (nextRestricted) {
+            if (nextRestricted || nextPrivate) {
                 poll.allowedVoterIds.addAll(nextAllowed);
             }
-            votersUpdated = true;
+            accessUpdated = true;
         } else if (data.containsKey("closed")) {
             poll.closed = getBoolean(data, "closed", poll.closed);
         } else {
@@ -1477,7 +1568,11 @@ public class VotingServer {
         }
 
         savePolls();
-        broadcastEvent(votersUpdated ? "poll_voters_updated" : "poll_updated", pollToJson(poll, null));
+        if (accessUpdated) {
+            broadcastPollAccessUpdate(poll, wasPrivate, prevAllowed);
+        } else {
+            broadcastPollEvent("poll_updated", poll);
+        }
         sendJson(ex, 200, pollToJson(poll, currentUser));
     }
 
@@ -1516,7 +1611,7 @@ public class VotingServer {
         }
         polls.remove(pollId);
         savePolls();
-        broadcastEvent("poll_deleted", "{\"id\":" + Json.quote(pollId) + "}");
+        broadcastPollDeleted(poll);
         sendJson(ex, 200, "{\"deleted\":true,\"id\":" + Json.quote(pollId) + "}");
     }
 
@@ -1543,7 +1638,8 @@ public class VotingServer {
         sb.append("\"allowMultipleVotes\":").append(poll.allowMultipleVotes).append(',');
         sb.append("\"secretBallot\":").append(poll.secretBallot).append(',');
         sb.append("\"restrictedVoting\":").append(poll.restrictedVoting).append(',');
-        sb.append("\"allowedVoterCount\":").append(poll.restrictedVoting ? poll.allowedVoterIds.size() : 0).append(',');
+        sb.append("\"privatePoll\":").append(poll.privatePoll).append(',');
+        sb.append("\"allowedVoterCount\":").append((poll.restrictedVoting || poll.privatePoll) ? poll.allowedVoterIds.size() : 0).append(',');
         sb.append("\"closed\":").append(poll.closed).append(',');
         sb.append("\"createdAt\":").append(poll.createdAt).append(',');
         sb.append("\"createdBy\":").append(Json.quote(poll.createdBy == null ? "" : poll.createdBy)).append(',');
@@ -1554,7 +1650,7 @@ public class VotingServer {
         sb.append("\"voterCount\":").append(poll.getVoterCount()).append(',');
         sb.append("\"hasVoted\":").append(hasVoted).append(',');
         sb.append("\"allowedVoterIds\":[");
-        if (canManage && poll.restrictedVoting) {
+        if (canManage && (poll.restrictedVoting || poll.privatePoll)) {
             int aIdx = 0;
             for (String uid : poll.allowedVoterIds) {
                 if (aIdx++ > 0) sb.append(',');
@@ -1819,6 +1915,7 @@ public class VotingServer {
             poll.allowMultipleVotes = getBoolean(m, "allowMultipleVotes", false);
             poll.secretBallot = getBoolean(m, "secretBallot", false);
             poll.restrictedVoting = getBoolean(m, "restrictedVoting", false);
+            poll.privatePoll = getBoolean(m, "privatePoll", false);
             poll.closed = getBoolean(m, "closed", false);
             poll.createdAt = getLong(m, "createdAt", Instant.now().toEpochMilli());
             poll.createdBy = getString(m, "createdBy", "usr_admin");
@@ -1890,6 +1987,7 @@ public class VotingServer {
                 sb.append("\"allowMultipleVotes\":").append(p.allowMultipleVotes).append(',');
                 sb.append("\"secretBallot\":").append(p.secretBallot).append(',');
                 sb.append("\"restrictedVoting\":").append(p.restrictedVoting).append(',');
+                sb.append("\"privatePoll\":").append(p.privatePoll).append(',');
                 sb.append("\"closed\":").append(p.closed).append(',');
                 sb.append("\"createdAt\":").append(p.createdAt).append(',');
                 sb.append("\"createdBy\":").append(Json.quote(p.createdBy == null ? "" : p.createdBy)).append(',');
@@ -1925,7 +2023,7 @@ public class VotingServer {
                     }
                 }
                 sb.append("],\"allowedVoterIds\":[");
-                if (p.restrictedVoting) {
+                if (p.restrictedVoting || p.privatePoll) {
                     int aIdx = 0;
                     for (String voterId : p.allowedVoterIds) {
                         if (aIdx++ > 0) sb.append(',');

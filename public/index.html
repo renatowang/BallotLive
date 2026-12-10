@@ -262,7 +262,7 @@
         <div class="manage-bar hidden" id="manage-bar" aria-label="Gerenciar enquete">
           <span class="manage-label">Gerenciar Enquete</span>
           <div class="manage-actions">
-            <button type="button" class="btn btn-secondary btn-sm" id="manage-voters-btn">Votantes</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="manage-voters-btn">Acesso e Votantes</button>
             <button type="button" class="btn btn-secondary btn-sm" id="toggle-close-btn">Encerrar Enquete</button>
             <button type="button" class="btn btn-secondary btn-sm" id="reset-votes-btn">Zerar Votos</button>
             <button type="button" class="btn btn-danger-ghost btn-sm" id="delete-poll-btn">Excluir</button>
@@ -549,11 +549,18 @@
               <small>Apenas os usuários selecionados abaixo poderão votar nesta enquete</small>
             </span>
           </label>
+          <label class="toggle-row">
+            <input type="checkbox" id="opt-private-poll">
+            <span>
+              <strong>Enquete privada</strong>
+              <small>Somente os usuários selecionados, moderadores e administradores poderão visualizar esta enquete</small>
+            </span>
+          </label>
         </div>
 
         <div id="create-voters-section" class="voters-picker-box hidden">
           <div class="voters-picker-head">
-            <label for="create-voters-search" class="form-label" style="margin:0">Usuários autorizados a votar <span class="required">*</span></label>
+            <label for="create-voters-search" id="create-voters-label" class="form-label" style="margin:0">Usuários selecionados</label>
             <span id="create-voters-count" class="badge badge-restricted">0 selecionados</span>
           </div>
           <div class="voters-picker-controls">
@@ -582,10 +589,10 @@
     <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="poll-voters-modal-title">
       <div class="modal-header">
         <div>
-          <h2 id="poll-voters-modal-title">Votantes Autorizados</h2>
+          <h2 id="poll-voters-modal-title">Acesso e Votantes Autorizados</h2>
           <p id="poll-voters-modal-subtitle" class="modal-subtitle"></p>
         </div>
-        <button type="button" class="icon-btn" id="close-poll-voters-modal" aria-label="Fechar janela de votantes autorizados">
+        <button type="button" class="icon-btn" id="close-poll-voters-modal" aria-label="Fechar janela de acesso e votantes">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
             <line x1="18" y1="6" x2="6" y2="18"></line>
             <line x1="6" y1="6" x2="18" y2="18"></line>
@@ -596,17 +603,24 @@
       <form id="poll-voters-form" class="modal-body" novalidate>
         <div class="settings-box">
           <label class="toggle-row">
+            <input type="checkbox" id="edit-private-poll">
+            <span>
+              <strong>Enquete privada</strong>
+              <small>Somente os usuários selecionados, moderadores e administradores poderão visualizar esta enquete</small>
+            </span>
+          </label>
+          <label class="toggle-row">
             <input type="checkbox" id="edit-restricted-voting">
             <span>
               <strong>Restringir votação a usuários selecionados</strong>
-              <small>Quando desmarcado, qualquer usuário autenticado pode votar</small>
+              <small>Quando desmarcado, qualquer usuário que puder visualizar a enquete (autenticado) pode votar</small>
             </span>
           </label>
         </div>
 
         <div id="edit-voters-section" class="voters-picker-box hidden">
           <div class="voters-picker-head">
-            <label for="edit-voters-search" class="form-label" style="margin:0">Usuários autorizados <span class="required">*</span></label>
+            <label for="edit-voters-search" id="edit-voters-label" class="form-label" style="margin:0">Usuários selecionados</label>
             <span id="edit-voters-count" class="badge badge-restricted">0 selecionados</span>
           </div>
           <div class="voters-picker-controls">
